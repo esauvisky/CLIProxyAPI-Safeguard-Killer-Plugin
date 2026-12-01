@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,47 +25,59 @@ const (
 
 var benchmarkEffortLevels = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 
-// modelBenchmark holds harness-independent Artificial Analysis scores for a model,
-// plus per-effort-level primary scores when AA evaluates multiple effort settings.
-type modelBenchmark struct {
-	ModelName       string             `json:"model_name,omitempty"`
-	CodingComposite float64            `json:"coding_composite,omitempty"`
-	Intelligence    float64            `json:"intelligence,omitempty"`
-	FrontierCode    float64            `json:"frontier_code,omitempty"`
-	TerminalBench   float64            `json:"terminal_bench,omitempty"`
-	ByEffort        map[string]float64 `json:"by_effort,omitempty"`
-	Source          string             `json:"source,omitempty"`
+// defaultEffortRatios is used only if a fetched leaderboard contains no multi-effort models to
+// derive empirical ratios from.
+var defaultEffortRatios = map[string]float64{
+	"minimal": 0.60,
+	"low":     0.71,
+	"medium":  0.87,
+	"high":    0.90,
+	"xhigh":   0.95,
+	"max":     1.00,
 }
 
-// PrimaryScore returns the best single 0-100 harness-independent score:
-// Coding Composite (average of FrontierCode 2.0 + Terminal-Bench 4.1) first,
-// else Intelligence Index.
+// modelBenchmark holds Artificial Analysis Intelligence Index scores for a model,
+// including per-effort scores (measured directly or scaled via the leaderboard's empirical curve).
+type modelBenchmark struct {
+	ModelName    string             `json:"model_name,omitempty"`
+	Intelligence float64            `json:"intelligence,omitempty"`
+	ByEffort     map[string]float64 `json:"by_effort,omitempty"`
+	Estimated    map[string]bool    `json:"estimated,omitempty"`
+	Source       string             `json:"source,omitempty"`
+}
+
+// PrimaryScore returns the model's top Artificial Analysis Intelligence Index score (0-100).
 func (b modelBenchmark) PrimaryScore() (float64, string) {
-	if b.CodingComposite > 0 {
-		return b.CodingComposite, "AA Code"
-	}
 	if b.Intelligence > 0 {
 		return b.Intelligence, "AA Intel"
 	}
 	return 0, ""
 }
 
-// ScoreForEffort returns the score for the requested effort level when available,
+// ScoreForEffort returns the Intelligence Index for the requested effort level when available,
 // otherwise the model's primary score.
 func (b modelBenchmark) ScoreForEffort(effort string) (float64, string) {
 	if effort != "" && len(b.ByEffort) > 0 {
 		if v, ok := b.ByEffort[effort]; ok && v > 0 {
-			return v, "AA Code"
+			return v, "AA Intel"
 		}
 	}
 	return b.PrimaryScore()
 }
 
 type benchmarkCatalog struct {
-	// byKey maps normalized model keys (both variant-specific and base family) to best benchmark.
+	// byKey maps normalized model keys (both effort-pinned variants and base releases) to benchmarks.
 	byKey     map[string]modelBenchmark
 	fetchedAt time.Time
 	errText   string
+}
+
+type parsedBenchmarkRow struct {
+	baseKey      string
+	level        string
+	nonReasoning bool
+	modelName    string
+	intelligence float64
 }
 
 var (
@@ -97,14 +110,13 @@ func ensureBenchmarksFresh() {
 func refreshBenchmarksNow() error {
 	modelsHTML, errModels := fetchBenchmarkPage(benchmarkModelsURL)
 
-	merged := map[string]modelBenchmark{}
+	var merged map[string]modelBenchmark
 	var errMsg string
 	if errModels != nil {
 		errMsg = "leaderboards/models: " + errModels.Error()
 	} else {
-		for _, entry := range parseLeaderboardModelsHTML(modelsHTML) {
-			indexBenchmarkEntry(merged, entry)
-		}
+		rows := parseLeaderboardModelsHTML(modelsHTML)
+		merged = buildBenchmarkIndex(rows)
 	}
 
 	now := time.Now()
@@ -183,24 +195,25 @@ func extractJSONArrayAfterKey(text, key string) ([]json.RawMessage, bool) {
 	return arr, true
 }
 
-func parseLeaderboardModelsHTML(html []byte) []modelBenchmark {
+func parseLeaderboardModelsHTML(html []byte) []parsedBenchmarkRow {
 	rsc := decodeNextRSC(html)
 	rawRows, ok := extractJSONArrayAfterKey(rsc, "initialModels")
 	if !ok {
 		return nil
 	}
-	out := make([]modelBenchmark, 0, len(rawRows))
+	out := make([]parsedBenchmarkRow, 0, len(rawRows))
 	for _, raw := range rawRows {
 		var row struct {
-			Slug              string              `json:"slug"`
-			Name              string              `json:"name"`
-			IntelligenceIndex float64             `json:"intelligenceIndex"`
-			FrontierCode20    *float64            `json:"frontierCode20"`
-			TerminalBench41   *float64            `json:"terminalBench41"`
-			TerminalBench40   *float64            `json:"terminalBench40"`
-			Scores            map[string]*float64 `json:"scores"`
+			Slug    string `json:"slug"`
+			Name    string `json:"name"`
+			Release struct {
+				Slug string `json:"slug"`
+				Name string `json:"name"`
+			} `json:"release"`
+			IsReasoning       *bool   `json:"isReasoning"`
+			IntelligenceIndex float64 `json:"intelligenceIndex"`
 		}
-		if json.Unmarshal(raw, &row) != nil {
+		if json.Unmarshal(raw, &row) != nil || row.IntelligenceIndex <= 0 {
 			continue
 		}
 		name := strings.TrimSpace(row.Name)
@@ -210,43 +223,261 @@ func parseLeaderboardModelsHTML(html []byte) []modelBenchmark {
 		if name == "" {
 			continue
 		}
-
-		var fc20, tb41 float64
-		var hasFC20, hasTB41 bool
-		if v := row.Scores["frontiercode-2-0"]; v != nil {
-			fc20, hasFC20 = *v*100, true
-		} else if row.FrontierCode20 != nil {
-			fc20, hasFC20 = *row.FrontierCode20*100, true
+		baseFromName, level, nonReasoning := splitNameAndLevel(name)
+		if row.IsReasoning != nil && !*row.IsReasoning {
+			nonReasoning = true
 		}
-		if v := row.Scores["terminalbench-4-1"]; v != nil {
-			tb41, hasTB41 = *v*100, true
-		} else if row.TerminalBench41 != nil {
-			tb41, hasTB41 = *row.TerminalBench41*100, true
-		} else if v := row.Scores["terminalbench-4-0"]; v != nil {
-			tb41, hasTB41 = *v*100, true
-		} else if row.TerminalBench40 != nil {
-			tb41, hasTB41 = *row.TerminalBench40*100, true
+		baseKey := baseFromName
+		if slug := strings.TrimSpace(row.Release.Slug); slug != "" {
+			baseKey = canonicalReleaseKey(slug)
 		}
-
-		var composite float64
-		if hasFC20 && hasTB41 {
-			composite = round1((fc20 + tb41) / 2)
-		}
-		intel := round1(row.IntelligenceIndex)
-		if composite <= 0 && intel <= 0 {
+		if baseKey == "" {
 			continue
 		}
-
-		out = append(out, modelBenchmark{
-			ModelName:       name,
-			CodingComposite: composite,
-			Intelligence:    intel,
-			FrontierCode:    round1(fc20),
-			TerminalBench:   round1(tb41),
-			Source:          "leaderboards/models",
+		out = append(out, parsedBenchmarkRow{
+			baseKey:      baseKey,
+			level:        level,
+			nonReasoning: nonReasoning,
+			modelName:    name,
+			intelligence: round1(row.IntelligenceIndex),
 		})
 	}
 	return out
+}
+
+// buildBenchmarkIndex indexes every model release and effort-pinned variant, computes empirical
+// effort-scaling ratios from multi-effort releases, and fills missing effort levels on base keys.
+func buildBenchmarkIndex(rows []parsedBenchmarkRow) map[string]modelBenchmark {
+	dst := make(map[string]modelBenchmark, len(rows)*2)
+	if len(rows) == 0 {
+		return dst
+	}
+
+	// Track whether a release has any reasoning row so a "(Non-reasoning)" variant never pollutes it.
+	hasReasoning := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		if !r.nonReasoning {
+			hasReasoning[r.baseKey] = true
+		}
+	}
+
+	// Track measured per-effort scores for each release key.
+	measured := make(map[string]map[string]float64, len(rows))
+	topLevel := make(map[string]int, len(rows))
+
+	for _, r := range rows {
+		if r.nonReasoning && hasReasoning[r.baseKey] {
+			continue
+		}
+		if r.level != "" {
+			pinnedKey := r.baseKey + "-" + r.level
+			prev, exists := dst[pinnedKey]
+			if !exists || r.intelligence > prev.Intelligence {
+				dst[pinnedKey] = modelBenchmark{
+					ModelName:    r.modelName,
+					Intelligence: r.intelligence,
+					Source:       "leaderboards/models",
+				}
+			}
+		}
+
+		prev, exists := dst[r.baseKey]
+		if !exists || r.intelligence > prev.Intelligence {
+			prev.ModelName = r.modelName
+			prev.Intelligence = r.intelligence
+			prev.Source = "leaderboards/models"
+			dst[r.baseKey] = prev
+		}
+
+		if r.level != "" {
+			m := measured[r.baseKey]
+			if m == nil {
+				m = make(map[string]float64)
+				measured[r.baseKey] = m
+			}
+			if r.intelligence > m[r.level] {
+				m[r.level] = r.intelligence
+			}
+			if idx := effortIndex(r.level); idx > topLevel[r.baseKey] {
+				topLevel[r.baseKey] = idx
+			}
+		}
+	}
+
+	ratios := computeEmpiricalEffortRatios(measured)
+
+	// Fill per-effort scores for every base release key (measured values kept verbatim; missing
+	// lower/intermediate levels interpolated or scaled via ratios).
+	baseKeys := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		if r.nonReasoning && hasReasoning[r.baseKey] {
+			continue
+		}
+		baseKeys[r.baseKey] = true
+	}
+	for key := range baseKeys {
+		entry := dst[key]
+		if entry.Intelligence <= 0 {
+			continue
+		}
+		m := measured[key]
+		byEffort := make(map[string]float64, len(benchmarkEffortLevels))
+		estimated := make(map[string]bool)
+
+		// Single-row models with no explicit effort tag (e.g. Kimi K3.1 Pro) are treated as
+		// evaluated at max, so lower efforts scale down fairly against multi-effort models.
+		if len(m) == 0 {
+			maxIdx := effortIndex("max")
+			byEffort["max"] = entry.Intelligence
+			for i, lvl := range benchmarkEffortLevels {
+				if i == maxIdx {
+					continue
+				}
+				byEffort[lvl] = round1(entry.Intelligence * ratios[lvl])
+				estimated[lvl] = true
+			}
+		} else {
+			highestIdx := topLevel[key]
+			highestScore := m[benchmarkEffortLevels[highestIdx]]
+			for i, lvl := range benchmarkEffortLevels {
+				if v, ok := m[lvl]; ok && v > 0 {
+					byEffort[lvl] = v
+					continue
+				}
+				if i >= highestIdx {
+					// Requested effort exceeds this model's maximum tier; it runs at its top tier.
+					byEffort[lvl] = highestScore
+					continue
+				}
+				// Find nearest measured lower and upper neighbors.
+				lowerIdx, upperIdx := -1, -1
+				for j := i - 1; j >= 0; j-- {
+					if m[benchmarkEffortLevels[j]] > 0 {
+						lowerIdx = j
+						break
+					}
+				}
+				for j := i + 1; j < len(benchmarkEffortLevels); j++ {
+					if m[benchmarkEffortLevels[j]] > 0 {
+						upperIdx = j
+						break
+					}
+				}
+				var est float64
+				rCur := ratios[lvl]
+				switch {
+				case lowerIdx >= 0 && upperIdx >= 0:
+					rLow := ratios[benchmarkEffortLevels[lowerIdx]]
+					rHigh := ratios[benchmarkEffortLevels[upperIdx]]
+					vLow := m[benchmarkEffortLevels[lowerIdx]]
+					vHigh := m[benchmarkEffortLevels[upperIdx]]
+					if rHigh > rLow {
+						frac := (rCur - rLow) / (rHigh - rLow)
+						est = vLow + (vHigh-vLow)*frac
+					} else {
+						est = (vLow + vHigh) / 2
+					}
+				case upperIdx >= 0:
+					rHigh := ratios[benchmarkEffortLevels[upperIdx]]
+					vHigh := m[benchmarkEffortLevels[upperIdx]]
+					if rHigh > 0 {
+						est = vHigh * (rCur / rHigh)
+					} else {
+						est = vHigh * rCur
+					}
+				default:
+					est = highestScore * rCur
+				}
+				byEffort[lvl] = round1(est)
+				estimated[lvl] = true
+			}
+		}
+		entry.ByEffort = byEffort
+		if len(estimated) > 0 {
+			entry.Estimated = estimated
+		}
+		dst[key] = entry
+	}
+	return dst
+}
+
+// computeEmpiricalEffortRatios derives the median Intelligence Index ratio of each effort tier
+// relative to each multi-effort model's top measured tier, enforced monotonically non-decreasing.
+func computeEmpiricalEffortRatios(measured map[string]map[string]float64) map[string]float64 {
+	samples := make(map[string][]float64, len(benchmarkEffortLevels))
+	for _, levels := range measured {
+		if len(levels) < 2 {
+			continue
+		}
+		topIdx := -1
+		for i := len(benchmarkEffortLevels) - 1; i >= 0; i-- {
+			if levels[benchmarkEffortLevels[i]] > 0 {
+				topIdx = i
+				break
+			}
+		}
+		if topIdx < 0 {
+			continue
+		}
+		topScore := levels[benchmarkEffortLevels[topIdx]]
+		for i := 0; i < topIdx; i++ {
+			lvl := benchmarkEffortLevels[i]
+			if v := levels[lvl]; v > 0 {
+				samples[lvl] = append(samples[lvl], v/topScore)
+			}
+		}
+	}
+
+	ratios := make(map[string]float64, len(benchmarkEffortLevels))
+	ratios["max"] = 1.0
+	for _, lvl := range benchmarkEffortLevels {
+		if lvl == "max" {
+			continue
+		}
+		if vals := samples[lvl]; len(vals) > 0 {
+			sort.Float64s(vals)
+			mid := len(vals) / 2
+			if len(vals)%2 == 1 {
+				ratios[lvl] = vals[mid]
+			} else {
+				ratios[lvl] = (vals[mid-1] + vals[mid]) / 2
+			}
+		}
+	}
+	// Fill any tier with zero observations (e.g. minimal) relative to observed neighbors or defaults.
+	if ratios["minimal"] == 0 {
+		if ratios["low"] > 0 {
+			ratios["minimal"] = ratios["low"] * 0.85
+		} else {
+			ratios["minimal"] = defaultEffortRatios["minimal"]
+		}
+	}
+	for _, lvl := range benchmarkEffortLevels {
+		if ratios[lvl] <= 0 {
+			ratios[lvl] = defaultEffortRatios[lvl]
+		}
+		if ratios[lvl] > 1.0 {
+			ratios[lvl] = 1.0
+		}
+	}
+	// Enforce monotonic non-decreasing curve from minimal -> max.
+	for i := 1; i < len(benchmarkEffortLevels); i++ {
+		prev := benchmarkEffortLevels[i-1]
+		cur := benchmarkEffortLevels[i]
+		if ratios[cur] < ratios[prev] {
+			ratios[cur] = ratios[prev]
+		}
+	}
+	return ratios
+}
+
+func effortIndex(level string) int {
+	for i, l := range benchmarkEffortLevels {
+		if l == level {
+			return i
+		}
+	}
+	return -1
 }
 
 func round1(v float64) float64 { return math.Round(v*10) / 10 }
@@ -276,35 +507,39 @@ func normalizeBenchmarkKey(raw string) string {
 	return strings.Trim(b.String(), "-")
 }
 
-// splitNameAndLevel extracts base model name and optional reasoning effort from AA names like
-// "Gemini 4 Neon (Xhigh)" or "Claude Fable 5.2 (High, Default Fallback)".
-func splitNameAndLevel(name string) (baseKey, level string) {
+func canonicalReleaseKey(raw string) string {
+	key := normalizeBenchmarkKey(raw)
+	key = strings.TrimPrefix(key, "tencent-")
+	key = strings.TrimPrefix(key, "reflection-")
+	// Strip 4-digit MMDD release suffixes like deepseek-v4-1-flash-1017 -> deepseek-v4-1-flash
+	parts := strings.Split(key, "-")
+	if len(parts) > 2 && len(parts[len(parts)-1]) == 4 && isAllDigits(parts[len(parts)-1]) {
+		key = strings.Join(parts[:len(parts)-1], "-")
+	}
+	if key == "beam-1-0" {
+		key = "beam"
+	}
+	return key
+}
+
+// splitNameAndLevel extracts base model name, optional reasoning effort, and non-reasoning flag
+// from AA names like "Gemini 4 Neon (Xhigh)" or "Claude Fable 5.2 (High, Default Fallback)".
+func splitNameAndLevel(name string) (baseKey, level string, nonReasoning bool) {
 	base := name
 	if open := strings.Index(name, "("); open >= 0 {
 		base = strings.TrimSpace(name[:open])
 		inner := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name[open+1:]), ")"))
 		for _, part := range strings.Split(inner, ",") {
 			p := strings.TrimSpace(part)
-			if isEffortLevel(p) {
+			if p == "non-reasoning" {
+				nonReasoning = true
+			}
+			if level == "" && isEffortLevel(p) {
 				level = p
-				break
 			}
 		}
 	}
-	baseKey = normalizeBenchmarkKey(base)
-	// Normalize vendor prefixes / release-date suffixes used in AA names
-	baseKey = strings.TrimPrefix(baseKey, "tencent-")
-	baseKey = strings.TrimPrefix(baseKey, "reflection-")
-	// Strip 4-digit MMDD release suffixes like deepseek-v4-1-flash-1017 -> deepseek-v4-1-flash
-	parts := strings.Split(baseKey, "-")
-	if len(parts) > 2 && len(parts[len(parts)-1]) == 4 && isAllDigits(parts[len(parts)-1]) {
-		baseKey = strings.Join(parts[:len(parts)-1], "-")
-	}
-	// Map "beam-1-0" -> "beam"
-	if baseKey == "beam-1-0" {
-		baseKey = "beam"
-	}
-	return baseKey, level
+	return canonicalReleaseKey(base), level, nonReasoning
 }
 
 func isEffortLevel(s string) bool {
@@ -325,51 +560,6 @@ func isAllDigits(s string) bool {
 		}
 	}
 	return true
-}
-
-func indexBenchmarkEntry(dst map[string]modelBenchmark, entry modelBenchmark) {
-	baseKey, level := splitNameAndLevel(entry.ModelName)
-	if baseKey == "" {
-		return
-	}
-	primary, _ := entry.PrimaryScore()
-	mergeInto := func(k string, recordEffort string) {
-		prev, exists := dst[k]
-		if !exists {
-			copied := entry
-			if recordEffort != "" && primary > 0 {
-				copied.ByEffort = map[string]float64{recordEffort: primary}
-			}
-			dst[k] = copied
-			return
-		}
-		if entry.CodingComposite > prev.CodingComposite {
-			prev.CodingComposite = entry.CodingComposite
-			prev.FrontierCode = entry.FrontierCode
-			prev.TerminalBench = entry.TerminalBench
-			prev.ModelName = entry.ModelName
-			prev.Source = entry.Source
-		}
-		if entry.Intelligence > prev.Intelligence {
-			prev.Intelligence = entry.Intelligence
-		}
-		if prev.ModelName == "" {
-			prev.ModelName = entry.ModelName
-		}
-		if recordEffort != "" && primary > 0 {
-			if prev.ByEffort == nil {
-				prev.ByEffort = make(map[string]float64)
-			}
-			if primary > prev.ByEffort[recordEffort] {
-				prev.ByEffort[recordEffort] = primary
-			}
-		}
-		dst[k] = prev
-	}
-	if level != "" {
-		mergeInto(baseKey+"-"+level, "")
-	}
-	mergeInto(baseKey, level)
 }
 
 // requestEffort extracts the normalized reasoning effort level from a Claude or OpenAI request payload.
@@ -444,9 +634,9 @@ func lookupBenchmarkLocked(modelID string) (modelBenchmark, bool) {
 	return modelBenchmark{}, false
 }
 
-// benchmarkQualityForModel returns the automatic AA quality score (0-100) for modelID at the
+// benchmarkQualityForModel returns the automatic AA Intelligence Index (0-100) for modelID at the
 // requested effort level. A model ID that already pins an effort (e.g. gemini-4-neon-high) uses
-// its own score rather than overriding with the request's effort. Unscored models get neutral 50.
+// its own pinned score rather than overriding with the request's effort. Unscored models get 50.
 func benchmarkQualityForModel(modelID, effort string) float64 {
 	benchmarkMu.RLock()
 	defer benchmarkMu.RUnlock()
@@ -465,7 +655,7 @@ func benchmarkQualityForModel(modelID, effort string) float64 {
 	return unscoredQualityRating
 }
 
-// formatModelWithBenchmark formats `model` with its cached AA score when present (e.g. "`gemini-4-neon-xhigh` (AA Code 54.8)").
+// formatModelWithBenchmark formats `model` with its cached AA score when present (e.g. "`gemini-4-neon-xhigh` (AA Intel 61.5)").
 func formatModelWithBenchmark(modelID string) string {
 	b, ok := lookupBenchmark(modelID)
 	if !ok {
@@ -511,6 +701,13 @@ func snapshotBenchmarksForPersist() *persistedBenchmarks {
 				eff[ek] = ev
 			}
 			v.ByEffort = eff
+		}
+		if len(v.Estimated) > 0 {
+			est := make(map[string]bool, len(v.Estimated))
+			for ek, ev := range v.Estimated {
+				est[ek] = ev
+			}
+			v.Estimated = est
 		}
 		copied[k] = v
 	}

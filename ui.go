@@ -567,38 +567,48 @@ const uiHTML = `<!doctype html>
   .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .field .input { width: 100%; }
   .hint { font-size: 11px; color: var(--text-tertiary); }
-  .groups { display: flex; flex-direction: column; gap: 12px; }
-  .group-card { border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 12px; background: var(--bg-secondary); }
+  .groups { display: flex; flex-direction: column; gap: 14px; }
+  .group-card { border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 14px; background: var(--bg-secondary); }
   .group-head { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
   .group-head .field { flex: 1; min-width: 180px; }
-  .group-summary { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0 2px; font-size: 12px; color: var(--text-secondary); }
+  .group-summary { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0 6px; font-size: 12px; color: var(--text-secondary); }
   .group-summary .dot { color: var(--text-tertiary); }
-  .group-models { margin-top: 8px; }
-  .group-models td { vertical-align: top; padding: 8px 10px; }
+  .group-models { margin-top: 6px; border: 1px solid color-mix(in srgb, var(--border-color) 75%, transparent); border-radius: var(--radius-md); background: var(--bg-primary); }
+  .group-models table { border-collapse: collapse; width: 100%; }
+  .group-models thead th { padding: 7px 10px; background: var(--bg-secondary); border-bottom: 1px solid var(--border-color); font-size: 11px; }
+  .group-models td { vertical-align: middle; padding: 8px 10px; }
   .group-models th.num, .group-models td.num { text-align: right; }
   .group-models .input { width: 100%; }
-  .group-models .col-model { min-width: 220px; }
-  .group-models .col-quality { width: 210px; }
-  .group-models .col-speed { width: 200px; }
-  .group-models .col-score { width: 148px; }
-  .group-models .col-share { width: 210px; }
-  .group-models .col-actions { width: 132px; }
-  .group-models tr.disabled td:not(.col-actions) { opacity: 0.5; }
+  .group-models .col-model { min-width: 210px; }
+  .group-models .col-intel { width: 250px; }
+  .group-models .col-speed { width: 148px; }
+  .group-models .col-score { width: 108px; }
+  .group-models .col-share { width: 150px; }
+  .group-models .col-actions { width: 96px; }
+  .group-models tr.in-pool { background: color-mix(in srgb, var(--winner-bg) 55%, transparent); }
+  .group-models tr.in-pool td:first-child { box-shadow: inset 3px 0 0 var(--viz-success); }
+  .group-models tr.disabled td:not(.col-actions) { opacity: 0.45; }
   .group-models tr.disabled .input { opacity: 1; }
   .group-models .input:focus-visible, .group-models .btn:focus-visible { outline: 2px solid var(--text-primary); outline-offset: 1px; }
-  .model-meta { margin-top: 5px; font-size: 11px; color: var(--text-tertiary); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-  .speed-cell { display: flex; flex-direction: column; gap: 5px; padding-top: 5px; }
-  .speed-head { display: flex; align-items: baseline; gap: 6px; }
-  .speed-head .mono { font-size: 14px; font-weight: 700; }
-  .meter { display: block; height: 5px; border-radius: var(--radius-full); background: var(--bg-tertiary); overflow: hidden; }
+  .model-id-input { padding: 5px 8px; font-size: 12px; font-weight: 600; background: transparent; border-color: transparent; }
+  .model-id-input:hover, .model-id-input:focus { background: var(--bg-secondary); border-color: var(--border-color); }
+  .model-meta { margin-top: 3px; font-size: 11px; color: var(--text-tertiary); display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+  .metric-val { font-size: 14px; font-weight: 700; line-height: 1.2; }
+  .metric-sub { font-size: 11px; color: var(--text-tertiary); margin-top: 2px; white-space: nowrap; }
+  .metric-sub.warn { color: var(--warn-badge-text); }
+  .effort-strip { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 4px; }
+  .effort-chip { display: inline-flex; align-items: center; gap: 3px; padding: 1px 5px; border-radius: 4px; font-size: 10.5px; background: var(--bg-tertiary); color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+  .effort-chip.active { background: var(--primary-color); color: var(--bg-primary); font-weight: 700; }
+  .effort-chip.est { border: 1px dashed color-mix(in srgb, var(--text-tertiary) 45%, transparent); background: transparent; }
+  .effort-chip.est.active { background: color-mix(in srgb, var(--primary-color) 80%, transparent); border-style: solid; border-color: transparent; color: var(--bg-primary); }
+  .meter { display: block; height: 4px; border-radius: var(--radius-full); background: var(--bg-tertiary); overflow: hidden; margin-top: 4px; }
   .meter-fill { display: block; height: 100%; border-radius: var(--radius-full); background: var(--primary-color); }
   .meter-fill.win { background: var(--viz-success); }
-  .share-cell { display: flex; flex-direction: column; gap: 5px; padding-top: 2px; }
-  .share-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-  .share-head .mono { font-size: 14px; font-weight: 700; }
-  .actions-cell { display: flex; gap: 6px; }
-  .actions-cell .btn { padding: 7px 9px; font-size: 12px; }
-  .add-row { display: flex; gap: 6px; align-items: center; }
+  .share-cell { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
+  .share-cell .meter { width: 100%; }
+  .actions-cell { display: flex; gap: 5px; justify-content: flex-end; }
+  .actions-cell .btn { padding: 4px 8px; font-size: 11.5px; }
+  .add-row { display: flex; gap: 6px; align-items: center; margin-top: 8px; }
   .attempts { margin: 6px 0 0; padding-left: 20px; font-size: 12px; }
   .attempts li { padding: 1px 4px; border-radius: 4px; }
   .attempts li.served { background: var(--winner-bg); font-weight: 650; }
@@ -722,7 +732,7 @@ const uiHTML = `<!doctype html>
           <button class="btn sm" data-action="add-group" id="addGroupBtn">Add group</button>
         </div>
       </div>
-      <p class="card-desc">A Smart Group exposes a single virtual model ID that automatically routes around safeguard refusals, content filters, scope-gate lectures, capability mismatches, and quota exhaustion across multiple models. Quality comes automatically from Artificial Analysis Coding Composite (average of FrontierCode 2.0 and Terminal-Bench 4.1, per effort level when available; neutral 50 if unscored). Speed uses the measured throughput of completed responses (EWMA; neutral 50 before samples). List order does not affect selection. The chosen model stays sticky across idle gaps until compaction, reset, or becoming unusable.</p>
+      <p class="card-desc">A Smart Group exposes a single virtual model ID that automatically routes around safeguard refusals, content filters, scope-gate lectures, capability mismatches, and quota exhaustion across multiple models. Quality comes automatically from the Artificial Analysis Intelligence Index per effort level (models without per-effort rows on AA are scaled using the leaderboard's median effort curve, marked with ~; unscored models start at neutral 50). Speed uses measured response throughput (EWMA; neutral 50 before samples). Rows are ranked by effective score; list order does not affect selection.</p>
       <div class="groups" id="groupsEditor"></div>
       <datalist id="modelList"></datalist>
     </section>
@@ -1405,8 +1415,7 @@ const GROUP_MODES = ['quality', 'speed'];
 
 // Mirrors scoreModels and setSelectionProbabilities in routing.go for a new conversation in which
 // every enabled model is eligible.
-const SCORE_TOLERANCE = 3;
-const SCORE_TEMPERATURE = 1;
+const SCORE_TEMPERATURE = 10;
 const LATENCY_FREE_SEC = 10;
 const LATENCY_FULL_SEC = 70;
 const LATENCY_MAX_PENALTY = 10;
@@ -1419,6 +1428,8 @@ function latencyPenalty(m) {
 }
 
 const EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const DISPLAY_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const EFFORT_SHORT = { minimal: 'min', low: 'low', medium: 'med', high: 'high', xhigh: 'xh', max: 'max' };
 
 function previewEffort() {
   const el = document.getElementById('effortPreview');
@@ -1435,13 +1446,13 @@ function modelPinnedEffort(modelID) {
 
 function effectiveQuality(m, effort) {
   const b = benchmarkFor(m.id);
-  if (!b) return { rating: 50, source: 'unscored', bench: null, effortUsed: '' };
-  if (effort && !modelPinnedEffort(m.id) && b.by_effort && b.by_effort[effort] > 0) {
-    return { rating: b.by_effort[effort], source: 'effort', bench: b, effortUsed: effort };
+  if (!b || !(b.intelligence > 0)) return { rating: 50, source: 'unscored', bench: null, effortUsed: '', estimated: false };
+  const pinned = modelPinnedEffort(m.id);
+  if (effort && !pinned && b.by_effort && b.by_effort[effort] > 0) {
+    const est = Boolean(b.estimated && b.estimated[effort]);
+    return { rating: b.by_effort[effort], source: 'effort', bench: b, effortUsed: effort, estimated: est };
   }
-  if (b.coding_composite > 0) return { rating: b.coding_composite, source: 'coding', bench: b, effortUsed: '' };
-  if (b.intelligence > 0) return { rating: b.intelligence, source: 'intel', bench: b, effortUsed: '' };
-  return { rating: 50, source: 'unscored', bench: b, effortUsed: '' };
+  return { rating: b.intelligence, source: 'intel', bench: b, effortUsed: pinned, estimated: false };
 }
 
 function reliabilityPenalty(m) {
@@ -1465,7 +1476,7 @@ function draftModelScores(g) {
     const score = g.mode === 'quality' ? Math.max(0, adjQ - penalty) : (2 * sp + adjQ) / 3;
     const stats = measuredSpeed(m.id);
     const rel = stats && stats.attempts > 0 ? stats.reliability : 100;
-    return { valid: true, disabled: false, qInfo: qInfo, score: score, reliability: rel, latencyPenalty: penalty, probability: 0, gap: 0, inPool: false };
+    return { valid: true, disabled: false, qInfo: qInfo, score: score, reliability: rel, relPenalty: relPen, latencyPenalty: penalty, probability: 0, gap: 0, isTop: false };
   });
   let best = -Infinity;
   for (const e of out) if (e.valid && !e.disabled && e.score > best) best = e.score;
@@ -1473,13 +1484,11 @@ function draftModelScores(g) {
   for (const e of out) {
     if (!e.valid || e.disabled) continue;
     e.gap = best - e.score;
-    e.inPool = e.gap <= SCORE_TOLERANCE;
-    if (e.inPool) {
-      e.probability = Math.exp((e.score - best) / SCORE_TEMPERATURE);
-      total += e.probability;
-    }
+    e.isTop = e.gap < 0.05;
+    e.probability = Math.exp((e.score - best) / SCORE_TEMPERATURE);
+    total += e.probability;
   }
-  for (const e of out) if (e.inPool) e.probability /= total;
+  for (const e of out) if (e.valid && !e.disabled && total > 0) e.probability /= total;
   return out;
 }
 
@@ -1491,43 +1500,36 @@ function benchmarkFor(modelID) {
 function formatAATooltip(b) {
   const parts = [];
   if (b.model_name) parts.push(b.model_name);
-  if (b.coding_composite > 0) parts.push('AA Code: ' + b.coding_composite.toFixed(1));
-  if (b.frontier_code > 0) parts.push('FrontierCode 2.0: ' + b.frontier_code.toFixed(1));
-  if (b.terminal_bench > 0) parts.push('Terminal-Bench 4.1: ' + b.terminal_bench.toFixed(1));
-  if (b.intelligence > 0) parts.push('Intelligence: ' + b.intelligence.toFixed(1));
+  if (b.intelligence > 0) parts.push('AA Intel: ' + b.intelligence.toFixed(1));
   if (b.by_effort) {
-    const effs = EFFORT_LEVELS.filter(l => b.by_effort[l] > 0).map(l => l + '=' + b.by_effort[l].toFixed(1));
-    if (effs.length > 0) parts.push('By effort: ' + effs.join(', '));
+    const effs = DISPLAY_EFFORTS.filter(l => b.by_effort[l] > 0).map(l => l + '=' + (b.estimated && b.estimated[l] ? '~' : '') + b.by_effort[l].toFixed(1));
+    if (effs.length > 0) parts.push(effs.join(', '));
   }
   return parts.join(' · ');
 }
 
-function renderQualityCell(model, effort) {
+function renderIntelCell(model, effort) {
   const q = effectiveQuality(model, effort);
-  const width = Math.max(0, Math.min(100, q.rating));
   if (q.source === 'unscored') {
-    return '<div class="speed-cell">' +
-      '<div class="speed-head"><span class="mono">50.0</span> <span class="subtle small">neutral</span></div>' +
-      '<span class="meter"><span class="meter-fill" style="width:' + width + '%"></span></span>' +
-      '<div class="model-meta">no AA score</div>' +
-    '</div>';
+    return '<div class="metric-val mono subtle">50.0</div><div class="metric-sub">unscored (neutral)</div>';
   }
   const b = q.bench;
-  const tag = q.effortUsed ? 'AA Code (' + q.effortUsed + ')' : (q.source === 'coding' ? 'AA Code' : 'AA Intel');
-  const breakdown = [];
-  if (b.frontier_code > 0) breakdown.push('FC2 ' + b.frontier_code.toFixed(1));
-  if (b.terminal_bench > 0) breakdown.push('TB4.1 ' + b.terminal_bench.toFixed(1));
-  if (b.intelligence > 0) breakdown.push('Intel ' + b.intelligence.toFixed(1));
-  let effortLine = '';
-  if (b.by_effort) {
-    const effs = EFFORT_LEVELS.filter(l => b.by_effort[l] > 0).map(l => (l === q.effortUsed ? '<strong>' + l + ' ' + b.by_effort[l].toFixed(1) + '</strong>' : l + ' ' + b.by_effort[l].toFixed(1)));
-    if (effs.length > 1) effortLine = '<div class="model-meta">' + effs.join(' · ') + '</div>';
+  const valText = (q.estimated ? '~' : '') + q.rating.toFixed(1);
+  const suffix = q.effortUsed ? (q.effortUsed + (q.estimated ? ' est.' : '')) : 'peak';
+  let strip = '';
+  if (b.by_effort && !modelPinnedEffort(model.id)) {
+    const chips = DISPLAY_EFFORTS.filter(l => b.by_effort[l] > 0).map(l => {
+      const est = Boolean(b.estimated && b.estimated[l]);
+      const active = l === effort;
+      const cls = 'effort-chip' + (active ? ' active' : '') + (est ? ' est' : '');
+      return '<span class="' + cls + '" title="' + esc(l + ': ' + (est ? 'estimated ' : 'measured ') + b.by_effort[l].toFixed(1)) + '">' +
+        esc(EFFORT_SHORT[l]) + ' ' + (est ? '~' : '') + b.by_effort[l].toFixed(0) + '</span>';
+    });
+    if (chips.length > 0) strip = '<div class="effort-strip">' + chips.join('') + '</div>';
   }
-  return '<div class="speed-cell" title="' + esc(formatAATooltip(b)) + '">' +
-    '<div class="speed-head"><span class="mono">' + q.rating.toFixed(1) + '</span> <span class="subtle small">' + esc(tag) + '</span></div>' +
-    '<span class="meter"><span class="meter-fill" style="width:' + width + '%"></span></span>' +
-    (breakdown.length > 0 ? '<div class="model-meta">' + esc(breakdown.join(' · ')) + '</div>' : '') +
-    effortLine +
+  return '<div title="' + esc(formatAATooltip(b)) + '">' +
+    '<div><span class="metric-val mono">' + esc(valText) + '</span> <span class="subtle small">' + esc(suffix) + '</span></div>' +
+    strip +
   '</div>';
 }
 
@@ -1545,55 +1547,51 @@ function effectiveSpeed(m) {
 
 function renderSpeedCell(model) {
   const speed = effectiveSpeed(model);
-  const width = Math.max(0, Math.min(100, speed.rating));
   if (speed.source !== 'measured') {
-    return '<div class="speed-cell">' +
-      '<div class="speed-head"><span class="mono">50</span> <span class="subtle small">neutral</span></div>' +
-      '<span class="meter"><span class="meter-fill" style="width:' + width + '%"></span></span>' +
-      '<div class="model-meta">no samples yet</div>' +
-    '</div>';
+    return '<div class="metric-val mono subtle">50</div><div class="metric-sub">no samples</div>';
   }
   const stats = speed.stats;
-  const reliability = (stats.attempts > 0) ? ' · reliability ' + stats.reliability + ' (' + stats.refusals + ' refusal, ' + (stats.filter_refusals || 0) + ' filter, ' + stats.empty_responses + ' empty, ' + stats.loop_turns + ' loop)' : '';
-  const detail = Math.round(stats.tokens_per_second) + ' tok/s · ' + stats.samples + ' sample' + (stats.samples === 1 ? '' : 's') +
-    (stats.first_token_sec > 0 ? ' · ' + stats.first_token_sec.toFixed(2) + 's first token' : '') + reliability;
-  return '<div class="speed-cell">' +
-    '<div class="speed-head"><span class="mono">' + speed.rating + '</span> <span class="subtle small">/ 100</span></div>' +
-    '<span class="meter"><span class="meter-fill" style="width:' + width + '%"></span></span>' +
-    '<div class="model-meta">' + esc(detail) + '</div>' +
+  const tps = Math.round(stats.tokens_per_second) + ' tok/s';
+  const ttft = stats.first_token_sec > 0 ? ' · ' + stats.first_token_sec.toFixed(1) + 's TTFT' : '';
+  const relDetail = (stats.attempts > 0 && stats.reliability < 100)
+    ? stats.refusals + ' ref, ' + (stats.filter_refusals || 0) + ' filt, ' + stats.empty_responses + ' empty, ' + stats.loop_turns + ' loop / ' + stats.attempts
+    : stats.samples + ' sample' + (stats.samples === 1 ? '' : 's');
+  return '<div title="' + esc(relDetail) + '">' +
+    '<div class="metric-val mono">' + speed.rating + '</div>' +
+    '<div class="metric-sub">' + esc(tps + ttft) + '</div>' +
   '</div>';
 }
 
 function renderScoreCell(e) {
-  if (!e.valid) return '<span class="subtle">needs a valid quality rating</span>';
+  if (!e.valid) return '<span class="subtle">-</span>';
   if (e.disabled) return '<span class="badge">disabled</span>';
-  const windowLabel = e.inPool ? '<span class="badge ok">in pool</span>' : '<span class="badge">out of pool</span>';
-  const gap = e.inPool ? '' : '<div class="model-meta">' + e.gap.toFixed(1) + ' below best</div>';
-  const reliability = e.reliability && e.reliability < 100 ? '<div class="model-meta">reliability ' + e.reliability.toFixed(0) + '</div>' : '';
-  const latency = e.latencyPenalty > 0 ? '<div class="model-meta">−' + e.latencyPenalty.toFixed(0) + ' first-token latency</div>' : '';
-  return '<div class="mono" style="font-size:14px;font-weight:700;">' + e.score.toFixed(1) + '</div>' + windowLabel + gap + reliability + latency;
+  const notes = [];
+  if (e.relPenalty > 0) notes.push('−' + e.relPenalty + ' rel');
+  if (e.latencyPenalty > 0) notes.push('−' + e.latencyPenalty + ' ttft');
+  if (e.gap >= 0.1) notes.push('−' + e.gap.toFixed(1));
+  return '<div class="metric-val mono">' + e.score.toFixed(1) + '</div>' +
+    (notes.length > 0 ? '<div class="metric-sub' + (e.relPenalty > 0 || e.latencyPenalty > 0 ? ' warn' : '') + '">' + esc(notes.join(' · ')) + '</div>' : '<div class="metric-sub">leader</div>');
 }
 
 function renderShareCell(e) {
   if (!e.valid) return '<span class="subtle">-</span>';
-  if (e.disabled) return '<span class="subtle">not routed</span>';
-  if (!e.inPool) return '<span class="subtle">0%</span><div class="model-meta">outside the 3-point pool</div>';
-  const width = Math.max(0, Math.min(100, e.probability * 100));
+  if (e.disabled) return '<span class="subtle">paused</span>';
+  const pct = e.probability * 100;
+  const width = Math.max(0, Math.min(100, pct));
   return '<div class="share-cell">' +
-    '<div class="share-head"><span class="mono">' + (e.probability * 100).toFixed(1) + '%</span></div>' +
-    '<span class="meter"><span class="meter-fill win" style="width:' + width + '%"></span></span>' +
+    '<div class="metric-val mono">' + (pct < 0.1 && pct > 0 ? '<0.1%' : pct.toFixed(1) + '%') + '</div>' +
+    '<span class="meter"><span class="meter-fill' + (e.isTop ? ' win' : '') + '" style="width:' + width + '%"></span></span>' +
   '</div>';
 }
 
-function groupSummary(scores) {
+function groupSummary(scores, effort) {
   const eligible = scores.filter(e => e.valid && !e.disabled);
   if (eligible.length === 0) return '<span class="subtle">No eligible models yet.</span>';
-  const pool = eligible.filter(e => e.inPool);
   const best = Math.max.apply(null, eligible.map(e => e.score));
   return '<span><span class="mono">' + eligible.length + '</span> eligible</span>' +
-    '<span class="dot">·</span><span>best score <span class="mono">' + best.toFixed(1) + '</span></span>' +
-    '<span class="dot">·</span><span><span class="mono">' + pool.length + '</span> in pool</span>' +
-    '<span class="dot">·</span><span>new conversations split across the pool by the shares below</span>';
+    '<span class="dot">·</span><span>leader <span class="mono">' + best.toFixed(1) + '</span></span>' +
+    '<span class="dot">·</span><span>softmax T=' + SCORE_TEMPERATURE + ' across all models</span>' +
+    (effort ? '<span class="dot">·</span><span>effort <span class="mono">' + esc(effort) + '</span></span>' : '');
 }
 
 function refreshGroupScores(gi) {
@@ -1601,14 +1599,19 @@ function refreshGroupScores(gi) {
   const effort = previewEffort();
   const scores = draftModelScores(g);
   const summary = document.querySelector('[data-group-summary="' + gi + '"]');
-  if (summary !== null) summary.innerHTML = groupSummary(scores);
+  if (summary !== null) summary.innerHTML = groupSummary(scores, effort);
   scores.forEach((e, j) => {
     const model = g.models[j];
+    const row = document.querySelector('[data-model-row="' + gi + '.' + j + '"]');
+    if (row !== null) row.className = (model.disabled ? 'disabled' : (e.isTop ? 'in-pool' : ''));
     const qCell = document.querySelector('[data-quality-cell="' + gi + '.' + j + '"]');
-    if (qCell !== null) qCell.innerHTML = renderQualityCell(model, effort);
-    document.querySelector('[data-score-cell="' + gi + '.' + j + '"]').innerHTML = renderScoreCell(e);
-    document.querySelector('[data-share-cell="' + gi + '.' + j + '"]').innerHTML = renderShareCell(e);
-    document.querySelector('[data-speed-cell="' + gi + '.' + j + '"]').innerHTML = renderSpeedCell(model);
+    if (qCell !== null) qCell.innerHTML = renderIntelCell(model, effort);
+    const spCell = document.querySelector('[data-speed-cell="' + gi + '.' + j + '"]');
+    if (spCell !== null) spCell.innerHTML = renderSpeedCell(model);
+    const scCell = document.querySelector('[data-score-cell="' + gi + '.' + j + '"]');
+    if (scCell !== null) scCell.innerHTML = renderScoreCell(e);
+    const shCell = document.querySelector('[data-share-cell="' + gi + '.' + j + '"]');
+    if (shCell !== null) shCell.innerHTML = renderShareCell(e);
   });
 }
 
@@ -1623,15 +1626,23 @@ function renderGroups() {
   const effort = previewEffort();
   root.innerHTML = draft.groups.map((g, i) => {
     const scores = draftModelScores(g);
-    const rows = g.models.map((m, j) => {
-      return '<tr class="' + (m.disabled ? 'disabled' : '') + '">' +
-        '<td class="col-model"><label class="field"><span class="cfg-key">Model ID</span>' +
-          '<input class="input mono" list="modelList" value="' + esc(m.id) + '" data-group="' + i + '" data-model="' + j + '" data-mfield="id"' + groupFieldAttr(i, 'models.' + j + '.id') + '></label>' +
+    const order = g.models.map((_, j) => j).sort((a, b) => {
+      const ma = g.models[a], mb = g.models[b];
+      if (ma.disabled !== mb.disabled) return ma.disabled ? 1 : -1;
+      return (scores[b].score || 0) - (scores[a].score || 0);
+    });
+    const rows = order.map(j => {
+      const m = g.models[j];
+      const sc = scores[j];
+      const rowCls = m.disabled ? 'disabled' : (sc.isTop ? 'in-pool' : '');
+      return '<tr class="' + rowCls + '" data-model-row="' + i + '.' + j + '">' +
+        '<td class="col-model">' +
+          '<input class="input mono model-id-input" list="modelList" aria-label="Model ID" value="' + esc(m.id) + '" data-group="' + i + '" data-model="' + j + '" data-mfield="id"' + groupFieldAttr(i, 'models.' + j + '.id') + '>' +
         '</td>' +
-        '<td class="col-quality" data-quality-cell="' + i + '.' + j + '">' + renderQualityCell(m, effort) + '</td>' +
+        '<td class="col-intel" data-quality-cell="' + i + '.' + j + '">' + renderIntelCell(m, effort) + '</td>' +
         '<td class="col-speed num" data-speed-cell="' + i + '.' + j + '">' + renderSpeedCell(m) + '</td>' +
-        '<td class="col-score num" data-score-cell="' + i + '.' + j + '">' + renderScoreCell(scores[j]) + '</td>' +
-        '<td class="col-share num" data-share-cell="' + i + '.' + j + '">' + renderShareCell(scores[j]) + '</td>' +
+        '<td class="col-score num" data-score-cell="' + i + '.' + j + '">' + renderScoreCell(sc) + '</td>' +
+        '<td class="col-share num" data-share-cell="' + i + '.' + j + '">' + renderShareCell(sc) + '</td>' +
         '<td class="col-actions"><div class="actions-cell">' +
           '<button class="btn sm" data-action="model-toggle" data-group="' + i + '" data-model="' + j + '">' + (m.disabled ? 'Enable' : 'Disable') + '</button>' +
           '<button class="btn sm danger" data-action="model-remove" data-group="' + i + '" data-model="' + j + '" title="Remove model">&times;</button>' +
@@ -1640,20 +1651,19 @@ function renderGroups() {
     }).join('');
     return '<div class="group-card">' +
       '<div class="group-head">' +
-        '<label class="field"><span class="cfg-key">Codename (what clients request)</span>' +
+        '<label class="field"><span class="cfg-key">Codename</span>' +
           '<input class="input mono" value="' + esc(g.id) + '" data-group="' + i + '" data-gfield="id"' + groupFieldAttr(i, 'id') + '></label>' +
-        '<label class="field"><span class="cfg-key">Visible name</span>' +
+        '<label class="field"><span class="cfg-key">Name</span>' +
           '<input class="input" value="' + esc(g.name) + '" data-group="' + i + '" data-gfield="name"' + groupFieldAttr(i, 'name') + '></label>' +
-        '<label class="field"><span class="cfg-key">Selection mode</span>' +
+        '<label class="field"><span class="cfg-key">Mode</span>' +
           '<select class="input" data-group="' + i + '" data-gfield="mode"' + groupFieldAttr(i, 'mode') + '>' +
             '<option value="quality"' + (g.mode === 'quality' ? ' selected' : '') + '>Quality first</option>' +
             '<option value="speed"' + (g.mode === 'speed' ? ' selected' : '') + '>Speed first</option>' +
           '</select></label>' +
-        '<button class="btn sm danger" data-action="group-remove" data-group="' + i + '">Delete group</button>' +
+        '<button class="btn sm danger" data-action="group-remove" data-group="' + i + '">Delete</button>' +
       '</div>' +
-      '<div class="hint" style="margin-top:6px" data-group-hint="' + i + '">' + esc(MODE_HINTS[g.mode]) + ' Models in the pool are within 3 points of the best score and share new conversations by the percentages shown (softmax, temperature 1). Percentages assume every model is eligible; refused or unavailable models drop out and the pool is recalculated. Credential balancing is separate: account weight, quota bottleneck, and load.' + '</div>' +
-      '<div class="group-summary" data-group-summary="' + i + '">' + groupSummary(scores) + '</div>' +
-      '<div class="table-wrap group-models"><table><thead><tr><th class="col-model">Model</th><th class="col-quality">Quality (AA)</th><th class="col-speed num">Speed</th><th class="col-score num">Score</th><th class="col-share num">Selection share</th><th class="col-actions">Actions</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '<div class="group-summary" data-group-summary="' + i + '">' + groupSummary(scores, effort) + '</div>' +
+      '<div class="table-wrap group-models"><table><thead><tr><th class="col-model">Model</th><th class="col-intel">AA Intel</th><th class="col-speed num">Speed</th><th class="col-score num">Score</th><th class="col-share num">Share</th><th class="col-actions"></th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
       '<div class="add-row">' +
         '<input class="input grow mono" list="modelList" placeholder="Add model (pick or type)" value="' + esc(g.pending) + '" data-group="' + i + '" data-gfield="pending"' + groupFieldAttr(i, 'add') + '>' +
         '<button class="btn sm" data-action="model-add" data-group="' + i + '">Add model</button>' +

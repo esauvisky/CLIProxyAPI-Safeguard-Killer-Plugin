@@ -15,35 +15,49 @@ import (
 )
 
 const (
-	defaultBenchmarkCodingURL = "https://artificialanalysis.ai/agents/coding-agents"
-	defaultBenchmarkModelsURL = "https://artificialanalysis.ai/models"
+	defaultBenchmarkModelsURL = "https://artificialanalysis.ai/leaderboards/models"
 	benchmarkUserAgent        = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 	benchmarkRefreshAge       = 6 * time.Hour
 	benchmarkHTTPTimeout      = 25 * time.Second
+	unscoredQualityRating     = 50.0
 )
 
-// modelBenchmark holds Artificial Analysis scores matched to a model ID.
+var benchmarkEffortLevels = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
+
+// modelBenchmark holds harness-independent Artificial Analysis scores for a model,
+// plus per-effort-level primary scores when AA evaluates multiple effort settings.
 type modelBenchmark struct {
-	ModelName        string  `json:"model_name,omitempty"`
-	CodingAgent      float64 `json:"coding_agent,omitempty"`
-	Intelligence     float64 `json:"intelligence,omitempty"`
-	FrontierCode     float64 `json:"frontier_code,omitempty"`
-	TerminalBench    float64 `json:"terminal_bench,omitempty"`
-	CostUSD          float64 `json:"cost_usd,omitempty"`
-	WallTimeSec      float64 `json:"wall_time_sec,omitempty"`
-	RefusedAttempts  int     `json:"refused_attempts,omitempty"`
-	Source           string  `json:"source,omitempty"`
+	ModelName       string             `json:"model_name,omitempty"`
+	CodingComposite float64            `json:"coding_composite,omitempty"`
+	Intelligence    float64            `json:"intelligence,omitempty"`
+	FrontierCode    float64            `json:"frontier_code,omitempty"`
+	TerminalBench   float64            `json:"terminal_bench,omitempty"`
+	ByEffort        map[string]float64 `json:"by_effort,omitempty"`
+	Source          string             `json:"source,omitempty"`
 }
 
-// PrimaryScore returns the best single 0–100 score (Coding Agent Index first, else Intelligence Index).
+// PrimaryScore returns the best single 0-100 harness-independent score:
+// Coding Composite (average of FrontierCode 2.0 + Terminal-Bench 4.1) first,
+// else Intelligence Index.
 func (b modelBenchmark) PrimaryScore() (float64, string) {
-	if b.CodingAgent > 0 {
-		return b.CodingAgent, "AA"
+	if b.CodingComposite > 0 {
+		return b.CodingComposite, "AA Code"
 	}
 	if b.Intelligence > 0 {
 		return b.Intelligence, "AA Intel"
 	}
 	return 0, ""
+}
+
+// ScoreForEffort returns the score for the requested effort level when available,
+// otherwise the model's primary score.
+func (b modelBenchmark) ScoreForEffort(effort string) (float64, string) {
+	if effort != "" && len(b.ByEffort) > 0 {
+		if v, ok := b.ByEffort[effort]; ok && v > 0 {
+			return v, "AA Code"
+		}
+	}
+	return b.PrimaryScore()
 }
 
 type benchmarkCatalog struct {
@@ -54,7 +68,6 @@ type benchmarkCatalog struct {
 }
 
 var (
-	benchmarkCodingURL   = defaultBenchmarkCodingURL
 	benchmarkModelsURL   = defaultBenchmarkModelsURL
 	benchmarkHTTPClient  = &http.Client{Timeout: benchmarkHTTPTimeout}
 	benchmarkMu          sync.RWMutex
@@ -65,7 +78,7 @@ var (
 
 // ensureBenchmarksFresh kicks off a non-blocking background fetch when the cache is missing or stale.
 func ensureBenchmarksFresh() {
-	if testing.Testing() && benchmarkCodingURL == defaultBenchmarkCodingURL && benchmarkModelsURL == defaultBenchmarkModelsURL {
+	if testing.Testing() && benchmarkModelsURL == defaultBenchmarkModelsURL {
 		return
 	}
 	benchmarkMu.RLock()
@@ -80,45 +93,38 @@ func ensureBenchmarksFresh() {
 	}()
 }
 
-// refreshBenchmarksNow fetches both Artificial Analysis pages synchronously and replaces the cache.
+// refreshBenchmarksNow fetches the Artificial Analysis models leaderboard synchronously and replaces the cache.
 func refreshBenchmarksNow() error {
-	codingHTML, errCoding := fetchBenchmarkPage(benchmarkCodingURL)
 	modelsHTML, errModels := fetchBenchmarkPage(benchmarkModelsURL)
 
 	merged := map[string]modelBenchmark{}
-	var errs []string
-	if errCoding != nil {
-		errs = append(errs, "coding-agents: "+errCoding.Error())
-	} else {
-		for _, entry := range parseCodingAgentHTML(codingHTML) {
-			indexBenchmarkEntry(merged, entry)
-		}
-	}
+	var errMsg string
 	if errModels != nil {
-		errs = append(errs, "models: "+errModels.Error())
+		errMsg = "leaderboards/models: " + errModels.Error()
 	} else {
-		for _, entry := range parseModelsHTML(modelsHTML) {
+		for _, entry := range parseLeaderboardModelsHTML(modelsHTML) {
 			indexBenchmarkEntry(merged, entry)
 		}
 	}
 
 	now := time.Now()
 	benchmarkMu.Lock()
-	defer benchmarkMu.Unlock()
 	if len(merged) > 0 {
 		benchmarkCache = benchmarkCatalog{
 			byKey:     merged,
 			fetchedAt: now,
-			errText:   strings.Join(errs, "; "),
+			errText:   errMsg,
 		}
+		benchmarkMu.Unlock()
+		savePersistedSessions()
 		return nil
 	}
-	errMsg := strings.Join(errs, "; ")
 	if errMsg == "" {
 		errMsg = "no Artificial Analysis benchmark rows parsed"
 	}
 	benchmarkCache.errText = errMsg
 	benchmarkCache.fetchedAt = now
+	benchmarkMu.Unlock()
 	return fmt.Errorf("%s", errMsg)
 }
 
@@ -177,58 +183,7 @@ func extractJSONArrayAfterKey(text, key string) ([]json.RawMessage, bool) {
 	return arr, true
 }
 
-func parseCodingAgentHTML(html []byte) []modelBenchmark {
-	rsc := decodeNextRSC(html)
-	// Next.js RSC stores the top highlighted rows in "rows" and references them from
-	// "benchmarkRows" via "$...:rows:N" pointer strings, so parse both arrays.
-	var rawRows []json.RawMessage
-	for _, key := range []string{"rows", "benchmarkRows"} {
-		if arr, ok := extractJSONArrayAfterKey(rsc, key); ok {
-			rawRows = append(rawRows, arr...)
-		}
-	}
-	if len(rawRows) == 0 {
-		return nil
-	}
-	out := make([]modelBenchmark, 0, len(rawRows))
-	for _, raw := range rawRows {
-		var row struct {
-			Display struct {
-				Model string `json:"model"`
-			} `json:"display"`
-			DisplayLabel string  `json:"displayLabel"`
-			IndexScore   float64 `json:"indexScore"`
-			Mean         struct {
-				CostUSD          float64 `json:"costUsd"`
-				AgentWallTimeSec float64 `json:"agentWallTimeSec"`
-			} `json:"mean"`
-			Safety struct {
-				RefusedAttemptCount int `json:"refusedAttemptCount"`
-			} `json:"safety"`
-		}
-		if json.Unmarshal(raw, &row) != nil || row.IndexScore <= 0 {
-			continue
-		}
-		name := strings.TrimSpace(row.Display.Model)
-		if name == "" {
-			name = strings.TrimSpace(row.DisplayLabel)
-		}
-		if name == "" || strings.Contains(name, " + ") {
-			continue
-		}
-		out = append(out, modelBenchmark{
-			ModelName:       name,
-			CodingAgent:     round1(row.IndexScore * 100),
-			CostUSD:         round2(row.Mean.CostUSD),
-			WallTimeSec:     math.Round(row.Mean.AgentWallTimeSec),
-			RefusedAttempts: row.Safety.RefusedAttemptCount,
-			Source:          "coding-agents",
-		})
-	}
-	return out
-}
-
-func parseModelsHTML(html []byte) []modelBenchmark {
+func parseLeaderboardModelsHTML(html []byte) []modelBenchmark {
 	rsc := decodeNextRSC(html)
 	rawRows, ok := extractJSONArrayAfterKey(rsc, "initialModels")
 	if !ok {
@@ -237,13 +192,15 @@ func parseModelsHTML(html []byte) []modelBenchmark {
 	out := make([]modelBenchmark, 0, len(rawRows))
 	for _, raw := range rawRows {
 		var row struct {
-			Slug              string  `json:"slug"`
-			Name              string  `json:"name"`
-			IntelligenceIndex float64 `json:"intelligenceIndex"`
-			FrontierCode20    float64 `json:"frontierCode20"`
-			TerminalBench40   float64 `json:"terminalBench40"`
+			Slug              string              `json:"slug"`
+			Name              string              `json:"name"`
+			IntelligenceIndex float64             `json:"intelligenceIndex"`
+			FrontierCode20    *float64            `json:"frontierCode20"`
+			TerminalBench41   *float64            `json:"terminalBench41"`
+			TerminalBench40   *float64            `json:"terminalBench40"`
+			Scores            map[string]*float64 `json:"scores"`
 		}
-		if json.Unmarshal(raw, &row) != nil || row.IntelligenceIndex <= 0 {
+		if json.Unmarshal(raw, &row) != nil {
 			continue
 		}
 		name := strings.TrimSpace(row.Name)
@@ -253,19 +210,46 @@ func parseModelsHTML(html []byte) []modelBenchmark {
 		if name == "" {
 			continue
 		}
+
+		var fc20, tb41 float64
+		var hasFC20, hasTB41 bool
+		if v := row.Scores["frontiercode-2-0"]; v != nil {
+			fc20, hasFC20 = *v*100, true
+		} else if row.FrontierCode20 != nil {
+			fc20, hasFC20 = *row.FrontierCode20*100, true
+		}
+		if v := row.Scores["terminalbench-4-1"]; v != nil {
+			tb41, hasTB41 = *v*100, true
+		} else if row.TerminalBench41 != nil {
+			tb41, hasTB41 = *row.TerminalBench41*100, true
+		} else if v := row.Scores["terminalbench-4-0"]; v != nil {
+			tb41, hasTB41 = *v*100, true
+		} else if row.TerminalBench40 != nil {
+			tb41, hasTB41 = *row.TerminalBench40*100, true
+		}
+
+		var composite float64
+		if hasFC20 && hasTB41 {
+			composite = round1((fc20 + tb41) / 2)
+		}
+		intel := round1(row.IntelligenceIndex)
+		if composite <= 0 && intel <= 0 {
+			continue
+		}
+
 		out = append(out, modelBenchmark{
-			ModelName:     name,
-			Intelligence:  round1(row.IntelligenceIndex),
-			FrontierCode:  round1(row.FrontierCode20 * 100),
-			TerminalBench: round1(row.TerminalBench40 * 100),
-			Source:        "models",
+			ModelName:       name,
+			CodingComposite: composite,
+			Intelligence:    intel,
+			FrontierCode:    round1(fc20),
+			TerminalBench:   round1(tb41),
+			Source:          "leaderboards/models",
 		})
 	}
 	return out
 }
 
 func round1(v float64) float64 { return math.Round(v*10) / 10 }
-func round2(v float64) float64 { return math.Round(v*100) / 100 }
 
 // normalizeBenchmarkKey converts a model name or CPA ID into a canonical hyphenated key.
 func normalizeBenchmarkKey(raw string) string {
@@ -278,7 +262,6 @@ func normalizeBenchmarkKey(raw string) string {
 	if i := strings.Index(s, ":"); i >= 0 {
 		s = s[:i]
 	}
-	// Remove parenthetical metadata tokens other than reasoning level
 	var b strings.Builder
 	prevDash := false
 	for _, r := range s {
@@ -302,11 +285,8 @@ func splitNameAndLevel(name string) (baseKey, level string) {
 		inner := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name[open+1:]), ")"))
 		for _, part := range strings.Split(inner, ",") {
 			p := strings.TrimSpace(part)
-			switch p {
-			case "xhigh", "high", "medium", "low", "max", "minimal":
+			if isEffortLevel(p) {
 				level = p
-			}
-			if level != "" {
 				break
 			}
 		}
@@ -327,6 +307,14 @@ func splitNameAndLevel(name string) (baseKey, level string) {
 	return baseKey, level
 }
 
+func isEffortLevel(s string) bool {
+	switch s {
+	case "minimal", "low", "medium", "high", "xhigh", "max":
+		return true
+	}
+	return false
+}
+
 func isAllDigits(s string) bool {
 	if s == "" {
 		return false
@@ -344,39 +332,81 @@ func indexBenchmarkEntry(dst map[string]modelBenchmark, entry modelBenchmark) {
 	if baseKey == "" {
 		return
 	}
-	mergeInto := func(k string) {
+	primary, _ := entry.PrimaryScore()
+	mergeInto := func(k string, recordEffort string) {
 		prev, exists := dst[k]
 		if !exists {
-			dst[k] = entry
+			copied := entry
+			if recordEffort != "" && primary > 0 {
+				copied.ByEffort = map[string]float64{recordEffort: primary}
+			}
+			dst[k] = copied
 			return
 		}
-		// Keep the highest CodingAgent score and merge Intelligence/FC2/TB4 fields across sources.
-		if entry.CodingAgent > prev.CodingAgent {
-			prev.CodingAgent = entry.CodingAgent
-			prev.CostUSD = entry.CostUSD
-			prev.WallTimeSec = entry.WallTimeSec
-			prev.RefusedAttempts = entry.RefusedAttempts
+		if entry.CodingComposite > prev.CodingComposite {
+			prev.CodingComposite = entry.CodingComposite
+			prev.FrontierCode = entry.FrontierCode
+			prev.TerminalBench = entry.TerminalBench
 			prev.ModelName = entry.ModelName
 			prev.Source = entry.Source
 		}
 		if entry.Intelligence > prev.Intelligence {
 			prev.Intelligence = entry.Intelligence
 		}
-		if entry.FrontierCode > prev.FrontierCode {
-			prev.FrontierCode = entry.FrontierCode
-		}
-		if entry.TerminalBench > prev.TerminalBench {
-			prev.TerminalBench = entry.TerminalBench
-		}
 		if prev.ModelName == "" {
 			prev.ModelName = entry.ModelName
+		}
+		if recordEffort != "" && primary > 0 {
+			if prev.ByEffort == nil {
+				prev.ByEffort = make(map[string]float64)
+			}
+			if primary > prev.ByEffort[recordEffort] {
+				prev.ByEffort[recordEffort] = primary
+			}
 		}
 		dst[k] = prev
 	}
 	if level != "" {
-		mergeInto(baseKey + "-" + level)
+		mergeInto(baseKey+"-"+level, "")
 	}
-	mergeInto(baseKey)
+	mergeInto(baseKey, level)
+}
+
+// requestEffort extracts the normalized reasoning effort level from a Claude or OpenAI request payload.
+func requestEffort(payload []byte) string {
+	if len(payload) == 0 {
+		return ""
+	}
+	var body struct {
+		OutputConfig struct {
+			Effort string `json:"effort"`
+		} `json:"output_config"`
+		Reasoning struct {
+			Effort string `json:"effort"`
+		} `json:"reasoning"`
+		ReasoningEffort string `json:"reasoning_effort"`
+	}
+	if json.Unmarshal(payload, &body) != nil {
+		return ""
+	}
+	for _, raw := range []string{body.OutputConfig.Effort, body.Reasoning.Effort, body.ReasoningEffort} {
+		e := strings.ToLower(strings.TrimSpace(raw))
+		if isEffortLevel(e) {
+			return e
+		}
+	}
+	return ""
+}
+
+// modelPinnedEffort returns the effort level baked into a CPA model ID (e.g. "gemini-4-neon-xhigh" or "gemini-4-neon(high)").
+func modelPinnedEffort(modelID string) string {
+	key := normalizeBenchmarkKey(modelID)
+	for _, level := range benchmarkEffortLevels {
+		if strings.HasSuffix(key, "-"+level) {
+			return level
+		}
+	}
+	return ""
 }
 
 // lookupBenchmark returns the cached Artificial Analysis score for a CPA model ID, if available.
@@ -395,7 +425,7 @@ func lookupBenchmarkLocked(modelID string) (modelBenchmark, bool) {
 		return b, true
 	}
 	// Strip common CPA variant suffixes to match the base AA model family.
-	for _, suffix := range []string{"-free", "-contributor", "-highspeed", "-xhigh", "-high", "-medium", "-low", "-max", "-preview"} {
+	for _, suffix := range []string{"-free", "-contributor", "-highspeed", "-xhigh", "-high", "-medium", "-low", "-max", "-minimal", "-preview"} {
 		if strings.HasSuffix(key, suffix) {
 			trimmed := strings.TrimSuffix(key, suffix)
 			if b, ok := benchmarkCache.byKey[trimmed]; ok {
@@ -414,7 +444,28 @@ func lookupBenchmarkLocked(modelID string) (modelBenchmark, bool) {
 	return modelBenchmark{}, false
 }
 
-// formatModelWithBenchmark formats `model` with its cached AA score when present (e.g. "`gemini-4-neon-xhigh` (AA 58.6)").
+// benchmarkQualityForModel returns the automatic AA quality score (0-100) for modelID at the
+// requested effort level. A model ID that already pins an effort (e.g. gemini-4-neon-high) uses
+// its own score rather than overriding with the request's effort. Unscored models get neutral 50.
+func benchmarkQualityForModel(modelID, effort string) float64 {
+	benchmarkMu.RLock()
+	defer benchmarkMu.RUnlock()
+	b, ok := lookupBenchmarkLocked(modelID)
+	if !ok {
+		return unscoredQualityRating
+	}
+	if effort != "" && modelPinnedEffort(modelID) == "" {
+		if score, _ := b.ScoreForEffort(effort); score > 0 {
+			return score
+		}
+	}
+	if score, _ := b.PrimaryScore(); score > 0 {
+		return score
+	}
+	return unscoredQualityRating
+}
+
+// formatModelWithBenchmark formats `model` with its cached AA score when present (e.g. "`gemini-4-neon-xhigh` (AA Code 54.8)").
 func formatModelWithBenchmark(modelID string) string {
 	b, ok := lookupBenchmark(modelID)
 	if !ok {
@@ -439,4 +490,41 @@ func benchmarkSnapshotForModels(models []string) (map[string]modelBenchmark, tim
 		}
 	}
 	return out, benchmarkCache.fetchedAt, benchmarkCache.errText
+}
+
+type persistedBenchmarks struct {
+	ByKey     map[string]modelBenchmark `json:"by_key,omitempty"`
+	FetchedAt time.Time                 `json:"fetched_at,omitempty"`
+}
+
+func snapshotBenchmarksForPersist() *persistedBenchmarks {
+	benchmarkMu.RLock()
+	defer benchmarkMu.RUnlock()
+	if len(benchmarkCache.byKey) == 0 {
+		return nil
+	}
+	copied := make(map[string]modelBenchmark, len(benchmarkCache.byKey))
+	for k, v := range benchmarkCache.byKey {
+		if len(v.ByEffort) > 0 {
+			eff := make(map[string]float64, len(v.ByEffort))
+			for ek, ev := range v.ByEffort {
+				eff[ek] = ev
+			}
+			v.ByEffort = eff
+		}
+		copied[k] = v
+	}
+	return &persistedBenchmarks{ByKey: copied, FetchedAt: benchmarkCache.fetchedAt}
+}
+
+func restorePersistedBenchmarks(p *persistedBenchmarks) {
+	if p == nil || len(p.ByKey) == 0 {
+		return
+	}
+	benchmarkMu.Lock()
+	benchmarkCache = benchmarkCatalog{
+		byKey:     p.ByKey,
+		fetchedAt: p.FetchedAt,
+	}
+	benchmarkMu.Unlock()
 }

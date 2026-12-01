@@ -64,6 +64,7 @@ type persistedSessionState struct {
 	Sessions      map[string]*sessionBinding    `json:"sessions"`
 	Conversations map[string]*conversationState `json:"conversations"`
 	Speeds        map[string]*modelSpeedStats   `json:"speeds,omitempty"`
+	Benchmarks    *persistedBenchmarks          `json:"benchmarks,omitempty"`
 }
 
 func loadPersistedSessions(now time.Time) {
@@ -78,6 +79,7 @@ func loadPersistedSessions(now time.Time) {
 	if json.Unmarshal(raw, &snap) != nil {
 		return
 	}
+	restorePersistedBenchmarks(snap.Benchmarks)
 	speedMu.Lock()
 	for k, v := range snap.Speeds {
 		if v != nil && v.Samples > 0 {
@@ -114,6 +116,7 @@ func savePersistedSessionsLocked() {
 		Sessions:      sessions,
 		Conversations: groupStates,
 		Speeds:        speeds,
+		Benchmarks:    snapshotBenchmarksForPersist(),
 	})
 	if errMarshal != nil {
 		return

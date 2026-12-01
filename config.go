@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"math"
 	"sync/atomic"
 	"time"
 
@@ -120,9 +119,8 @@ type modelGroup struct {
 }
 
 type groupModel struct {
-	ID      string  `yaml:"id" json:"id"`
-	Quality float64 `yaml:"quality" json:"quality"`
-	// Disabled keeps the entry and its rating in the config but takes it out of routing.
+	ID string `yaml:"id" json:"id"`
+	// Disabled keeps the entry in the config but takes it out of routing.
 	Disabled bool `yaml:"disabled,omitempty" json:"disabled,omitempty"`
 }
 
@@ -132,7 +130,7 @@ func (g *modelGroup) UnmarshalJSON(raw []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&decoded); err != nil {
-		return fmt.Errorf("group needs {id, name, mode, models: [{id, quality}]}: %w", err)
+		return fmt.Errorf("group needs {id, name, mode, models: [{id, disabled?}]}: %w", err)
 	}
 	*g = modelGroup(decoded)
 	return nil
@@ -146,7 +144,7 @@ func (g *modelGroup) UnmarshalYAML(node *yaml.Node) error {
 		switch node.Content[i].Value {
 		case "id", "name", "mode", "models":
 		default:
-			return fmt.Errorf("unknown group field %q; use mode: quality or speed and rated model entries", node.Content[i].Value)
+			return fmt.Errorf("unknown group field %q; use mode: quality or speed", node.Content[i].Value)
 		}
 	}
 	type plain modelGroup
@@ -160,45 +158,37 @@ func (g *modelGroup) UnmarshalYAML(node *yaml.Node) error {
 
 func (m *groupModel) UnmarshalJSON(raw []byte) error {
 	var decoded struct {
-		ID       string   `json:"id"`
-		Quality  *float64 `json:"quality"`
-		Disabled bool     `json:"disabled"`
+		ID       string `json:"id"`
+		Disabled bool   `json:"disabled"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&decoded); err != nil {
 		return err
 	}
-	if decoded.Quality == nil {
-		return fmt.Errorf("model %q needs an explicit quality rating (0–100)", decoded.ID)
-	}
-	*m = groupModel{ID: decoded.ID, Quality: *decoded.Quality, Disabled: decoded.Disabled}
+	*m = groupModel{ID: decoded.ID, Disabled: decoded.Disabled}
 	return nil
 }
 
 func (m *groupModel) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.MappingNode {
-		return fmt.Errorf("model must be {id, quality, disabled?}; string model lists are no longer supported")
+		return fmt.Errorf("model must be {id, disabled?}; string model lists are not supported")
 	}
 	for i := 0; i < len(node.Content); i += 2 {
 		switch node.Content[i].Value {
-		case "id", "quality", "disabled":
+		case "id", "disabled":
 		default:
 			return fmt.Errorf("unknown model field %q", node.Content[i].Value)
 		}
 	}
 	var decoded struct {
-		ID       string   `yaml:"id"`
-		Quality  *float64 `yaml:"quality"`
-		Disabled bool     `yaml:"disabled"`
+		ID       string `yaml:"id"`
+		Disabled bool   `yaml:"disabled"`
 	}
 	if err := node.Decode(&decoded); err != nil {
 		return err
 	}
-	if decoded.Quality == nil {
-		return fmt.Errorf("model %q needs an explicit quality rating (0–100)", decoded.ID)
-	}
-	*m = groupModel{ID: decoded.ID, Quality: *decoded.Quality, Disabled: decoded.Disabled}
+	*m = groupModel{ID: decoded.ID, Disabled: decoded.Disabled}
 	return nil
 }
 
@@ -300,9 +290,6 @@ func validateConfig(cfg pluginConfig) error {
 				return fmt.Errorf("group %s has an empty or duplicate model id %q", group.ID, model.ID)
 			}
 			models[model.ID] = true
-			if math.IsNaN(model.Quality) || math.IsInf(model.Quality, 0) || model.Quality < 0 || model.Quality > 100 {
-				return fmt.Errorf("group %s model %s: quality must be a finite rating in [0, 100]", group.ID, model.ID)
-			}
 		}
 		if enabled == 0 {
 			return fmt.Errorf("group %s needs at least one enabled model", group.ID)
@@ -341,7 +328,7 @@ func pluginRegistration() registration {
 				{Name: "min_remaining", Type: "number", Default: 0.02, Description: "Quota fraction (0-1) every window of a credential must keep for it to be used."},
 				{Name: "idle_minutes", Type: "integer", Default: 5, Description: "Minutes without a prompt after which a credential binding may re-rank (0 disables credential affinity). Group model bindings last until compaction, reset, or failure."},
 				{Name: "stream_prefetch_bytes", Type: "integer", Default: 128, Description: "Bytes of visible text a smart group stream buffers and checks for refusals before forwarding to the client."},
-				{Name: "groups", Type: "array", Description: "Smart Groups ({id, name, mode: quality|speed, models: [{id, quality}]}). quality is 0–100; higher is better. Weighted selection among models within 3 score points of the best; conversations stay pinned until compaction, reset, or failure."},
+				{Name: "groups", Type: "array", Description: "Smart Groups ({id, name, mode: quality|speed, models: [{id, disabled?}]}). Quality comes automatically from Artificial Analysis Coding Composite (per effort level when available); weighted selection among models within 3 score points of the best; conversations stay pinned until compaction, reset, or failure."},
 				{Name: "features", Type: "object", Description: "Safeguard and client-wire adaptation toggles and custom notice_prefix."},
 			},
 		},

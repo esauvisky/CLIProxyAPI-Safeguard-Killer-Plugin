@@ -18,9 +18,35 @@ import (
 func ratedGroupModels(ids ...string) []groupModel {
 	models := make([]groupModel, len(ids))
 	for i, id := range ids {
-		models[i] = groupModel{ID: id, Quality: 90 - 20*float64(i)}
+		models[i] = groupModel{ID: id}
 	}
 	return models
+}
+
+func seedOrderedBenchmarks(t *testing.T, ids ...string) {
+	t.Helper()
+	scores := make(map[string]float64, len(ids))
+	for i, id := range ids {
+		scores[id] = 90 - 20*float64(i)
+	}
+	seedTestBenchmarks(t, scores)
+}
+
+func seedTestBenchmarks(t *testing.T, scores map[string]float64) {
+	t.Helper()
+	benchmarkMu.Lock()
+	prev := benchmarkCache
+	next := make(map[string]modelBenchmark, len(scores))
+	for id, sc := range scores {
+		next[normalizeBenchmarkKey(id)] = modelBenchmark{ModelName: id, CodingComposite: sc}
+	}
+	benchmarkCache = benchmarkCatalog{byKey: next, fetchedAt: time.Now()}
+	benchmarkMu.Unlock()
+	t.Cleanup(func() {
+		benchmarkMu.Lock()
+		benchmarkCache = prev
+		benchmarkMu.Unlock()
+	})
 }
 
 func groupConfig() pluginConfig {
@@ -87,6 +113,7 @@ func TestExecuteGroupFallsThroughFailuresAndLowQuota(t *testing.T) {
 	setQuota(t, "only-cred",
 		quotaWindow{Name: "7d", Remaining: 0.5, ResetAt: now.Add(24 * time.Hour), Period: 7 * 24 * time.Hour},
 		quotaWindow{Name: "deepseek weekly", Remaining: 0, ResetAt: now.Add(24 * time.Hour), Period: 7 * 24 * time.Hour, Models: []string{"deepseek-v4.1-flash-uncensored"}})
+	seedOrderedBenchmarks(t, "glm-5.3-uncensored", "deepseek-v4.1-flash-uncensored", "abliterated")
 
 	raw, errExec := executeGroup([]byte(`{"Model":"uncensored-models","SourceFormat":"openai","Format":"openai","Payload":"`+b64(`{"model":"uncensored-models","messages":[]}`)+`","host_callback_id":"cb"}`), groupConfig())
 	if errExec != nil {
@@ -127,6 +154,7 @@ func TestInsufficientQuotaIsNotRequestedAgain(t *testing.T) {
 	body := []byte(`{"Model":"uncensored-models","SourceFormat":"openai","Format":"openai","Payload":"` + b64(`{"model":"uncensored-models","messages":[]}`) + `","host_callback_id":"cb"}`)
 	cfg := groupConfig()
 	cfg.Groups[0].Models = ratedGroupModels("glm-5.3-uncensored", "abliterated")
+	seedOrderedBenchmarks(t, "glm-5.3-uncensored", "abliterated")
 	if _, errExec := executeGroup(body, cfg); errExec != nil {
 		t.Fatalf("first executeGroup() error = %v", errExec)
 	}
@@ -187,6 +215,7 @@ func TestExecuteGroupStreamForwardsChunks(t *testing.T) {
 		return nil, nil
 	}, "only-cred")
 	setQuota(t, "only-cred", quotaWindow{Name: "daily", Remaining: 1, ResetAt: time.Now().Add(time.Hour)})
+	seedOrderedBenchmarks(t, "glm-5.3-uncensored", "deepseek-v4.1-flash-uncensored", "abliterated")
 	raw, errExec := executeGroupStream([]byte(`{"Model":"uncensored-models","SourceFormat":"claude","Stream":true,"Payload":"`+b64(`{"model":"x","stream":true}`)+`","stream_id":"dst"}`), groupConfig())
 	if errExec != nil {
 		t.Fatalf("executeGroupStream() error = %v", errExec)
@@ -259,6 +288,7 @@ func TestSanitizeHistoryNonPrintableMatchesTreeWalk(t *testing.T) {
 }
 
 func TestExecuteGroupStreamFallsThroughSafeguardRefusalAndRemembersSession(t *testing.T) {
+	seedOrderedBenchmarks(t, "glm-5.3-uncensored", "deepseek-v4.1-flash-uncensored", "abliterated")
 	emitted := make(chan string, 16)
 	var testMu sync.Mutex
 	var closedStreams []string
@@ -325,7 +355,7 @@ func TestExecuteGroupStreamFallsThroughSafeguardRefusalAndRemembersSession(t *te
 	if !strings.Contains(streamOut, "Here is the answer.") {
 		t.Fatalf("emitted stream = %q, want answer from abliterated", streamOut)
 	}
-	if !strings.Contains(streamOut, "`glm-5.3-uncensored` (0s, refusal: cyber) → `glm-5.3-uncensored` (0s, refusal: cyber) → `deepseek-v4.1-flash-uncensored` (0s, refusal: regex) → `deepseek-v4.1-flash-uncensored` (0s, refusal: regex) → using `abliterated` from here onwards") {
+	if !strings.Contains(streamOut, "`glm-5.3-uncensored` (0s, refusal: cyber) → `glm-5.3-uncensored` (0s, refusal: cyber) → `deepseek-v4.1-flash-uncensored` (0s, refusal: regex) → `deepseek-v4.1-flash-uncensored` (0s, refusal: regex) → using `abliterated` (AA Code 50.0) from here onwards") {
 		t.Fatalf("emitted stream missing fallback notice: %q", streamOut)
 	}
 	if strings.Join(openedModels, ",") != "glm-5.3-uncensored,glm-5.3-uncensored,deepseek-v4.1-flash-uncensored,deepseek-v4.1-flash-uncensored,abliterated" {
@@ -533,6 +563,7 @@ func TestProgrammaticCompactionResetAndCapabilitySkips(t *testing.T) {
 		Mode:   groupModeQuality,
 		Models: ratedGroupModels("m1", "m2", "m3", "m4"),
 	}
+	seedOrderedBenchmarks(t, "m1", "m2", "m3", "m4")
 	cfg.Groups = []modelGroup{group}
 	now := time.Now()
 	sess := "claude:sess-prog"
@@ -824,21 +855,23 @@ func TestRoutingMetricsAggregatesRefusals(t *testing.T) {
 }
 
 func TestGroupScoreModes(t *testing.T) {
-	models := []groupModel{{ID: "premium", Quality: 90}, {ID: "economy", Quality: 70}, {ID: "zero", Quality: 0}}
+	seedTestBenchmarks(t, map[string]float64{"premium": 90, "economy": 70})
+	models := []groupModel{{ID: "premium"}, {ID: "economy"}, {ID: "unscored"}}
+	wantQual := []float64{90, 70, unscoredQualityRating}
 	for _, tc := range []struct {
 		mode string
 		want []float64
 	}{
-		{groupModeQuality, []float64{90, 70, 0}},
-		{groupModeSpeed, []float64{(2*speedUnmeasuredRating + 90) / 3, (2*speedUnmeasuredRating + 70) / 3, (2*speedUnmeasuredRating + 0) / 3}},
+		{groupModeQuality, []float64{90, 70, unscoredQualityRating}},
+		{groupModeSpeed, []float64{(2*speedUnmeasuredRating + 90) / 3, (2*speedUnmeasuredRating + 70) / 3, (2*speedUnmeasuredRating + unscoredQualityRating) / 3}},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
-			scores := scoreModels(modelGroup{ID: "g", Mode: tc.mode, Models: models})
+			scores := scoreModels(modelGroup{ID: "g", Mode: tc.mode, Models: models}, "")
 			if len(scores) != len(models) {
 				t.Fatalf("scores = %+v", scores)
 			}
 			for i, score := range scores {
-				if score.Model != models[i].ID || score.Quality != models[i].Quality || math.Abs(score.Score-tc.want[i]) > 1e-12 || score.Excluded != "" || score.Probability != 0 {
+				if score.Model != models[i].ID || score.Quality != wantQual[i] || math.Abs(score.Score-tc.want[i]) > 1e-12 || score.Excluded != "" || score.Probability != 0 {
 					t.Fatalf("score[%d] = %+v, want score %v", i, score, tc.want[i])
 				}
 			}
@@ -849,6 +882,7 @@ func TestGroupScoreModes(t *testing.T) {
 func TestGroupModesSelectDifferentPreferredModels(t *testing.T) {
 	const slowPremium = "slow-premium"
 	const fastEconomy = "fast-economy"
+	seedTestBenchmarks(t, map[string]float64{slowPremium: 100, fastEconomy: 60})
 	speedMu.Lock()
 	speedStats[slowPremium] = &modelSpeedStats{Samples: 1, TokensPerSecond: 10}
 	speedStats[fastEconomy] = &modelSpeedStats{Samples: 1, TokensPerSecond: 500}
@@ -868,7 +902,7 @@ func TestGroupModesSelectDifferentPreferredModels(t *testing.T) {
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			resetHostState(t)
-			group := modelGroup{ID: "g", Mode: tc.mode, Models: []groupModel{{ID: slowPremium, Quality: 100}, {ID: fastEconomy, Quality: 60}}}
+			group := modelGroup{ID: "g", Mode: tc.mode, Models: []groupModel{{ID: slowPremium}, {ID: fastEconomy}}}
 			plan := planConversation(defaultPluginConfig(), "session", group, []byte(`{"messages":[]}`), time.Now())
 			if plan.Err != nil || plan.Sticky || len(plan.Skipped) != 0 {
 				t.Fatalf("new conversation plan = %+v", plan)
@@ -934,8 +968,9 @@ func TestGroupSelectionBoundaryDraws(t *testing.T) {
 }
 
 func TestGroupFallbackRecalculatesShortlist(t *testing.T) {
-	group := modelGroup{ID: "g", Mode: groupModeQuality, Models: []groupModel{{ID: "a", Quality: 90}, {ID: "b", Quality: 87.5}, {ID: "c", Quality: 85}, {ID: "d", Quality: 70}}}
-	plan := groupRoutingPlan{Scores: scoreModels(group)}
+	seedTestBenchmarks(t, map[string]float64{"a": 90, "b": 87.5, "c": 85, "d": 70})
+	group := modelGroup{ID: "g", Mode: groupModeQuality, Models: []groupModel{{ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "d"}}}
+	plan := groupRoutingPlan{Scores: scoreModels(group, "")}
 	setSelectionProbabilities(plan.Scores, "", false)
 	if plan.Scores[2].Probability != 0 || plan.Scores[3].Probability != 0 {
 		t.Fatalf("initial shortlist = %+v", plan.Scores)
@@ -959,6 +994,7 @@ func TestGroupFallbackRecalculatesShortlist(t *testing.T) {
 }
 
 func TestGroupIdleStickinessAndReselection(t *testing.T) {
+	seedTestBenchmarks(t, map[string]float64{"best": 90, "middle": 70, "pinned": 50})
 	for _, mode := range []string{groupModeQuality, groupModeSpeed} {
 		for _, idleMinutes := range []int{0, 5} {
 			t.Run(mode+"/idle="+(time.Duration(idleMinutes)*time.Minute).String(), func(t *testing.T) {
@@ -1028,6 +1064,7 @@ func TestGroupPinnedModelQuotaTriggersReselection(t *testing.T) {
 }
 
 func TestGroupTransientFailuresDoNotBlockRecovery(t *testing.T) {
+	seedTestBenchmarks(t, map[string]float64{"claude-opus-5-5": 90, "gemini-4-argon-high": 70, "other": 50})
 	for _, failure := range []string{"", "no tools", "quota", "removed"} {
 		name := failure
 		if name == "" {
@@ -1168,7 +1205,7 @@ func TestGroupPlanPropagatesHostFailure(t *testing.T) {
 func TestGroupConfigValidation(t *testing.T) {
 	for _, mode := range []string{groupModeQuality, groupModeSpeed} {
 		cfg := defaultPluginConfig()
-		cfg.Groups = []modelGroup{{ID: "g", Name: "Group", Mode: mode, Models: []groupModel{{ID: "zero", Quality: 0}, {ID: "max", Quality: 100}}}}
+		cfg.Groups = []modelGroup{{ID: "g", Name: "Group", Mode: mode, Models: []groupModel{{ID: "a"}, {ID: "b"}}}}
 		if err := validateConfig(cfg); err != nil {
 			t.Fatalf("valid %s config rejected: %v", mode, err)
 		}
@@ -1185,13 +1222,6 @@ func TestGroupConfigValidation(t *testing.T) {
 	if err := validateConfig(cfg); err == nil {
 		t.Fatal("duplicate model IDs accepted")
 	}
-	for _, value := range []float64{-0.01, 100.01, math.NaN(), math.Inf(1), math.Inf(-1)} {
-		model := groupModel{ID: "m", Quality: value}
-		cfg.Groups[0].Models = []groupModel{model}
-		if err := validateConfig(cfg); err == nil {
-			t.Fatalf("quality rating %v accepted", value)
-		}
-	}
 }
 
 func TestGroupConfigDecoding(t *testing.T) {
@@ -1205,9 +1235,9 @@ func TestGroupConfigDecoding(t *testing.T) {
 			}
 			for _, mode := range []string{groupModeQuality, groupModeSpeed} {
 				var group modelGroup
-				raw := `{"id":"g","name":"Group","mode":"` + mode + `","models":[{"id":"m","quality":0}]}`
+				raw := `{"id":"g","name":"Group","mode":"` + mode + `","models":[{"id":"m"}]}`
 				if err := decode(raw, &group); err != nil {
-					t.Fatalf("decode zero rating: %v", err)
+					t.Fatalf("decode model: %v", err)
 				}
 				cfg := defaultPluginConfig()
 				cfg.Groups = []modelGroup{group}
@@ -1217,7 +1247,7 @@ func TestGroupConfigDecoding(t *testing.T) {
 			}
 			for _, oldField := range []string{`"strategy":"upgrade"`, `"cheap_models":["m"]`, `"cheap_first":true`, `"cheap_probe":true`, `"tier_up_after":2`} {
 				var group modelGroup
-				raw := `{"id":"g","name":"Group","mode":"quality",` + oldField + `,"models":[{"id":"m","quality":50}]}`
+				raw := `{"id":"g","name":"Group","mode":"quality",` + oldField + `,"models":[{"id":"m"}]}`
 				if err := decode(raw, &group); err == nil {
 					t.Fatalf("obsolete group field accepted: %s", oldField)
 				}
@@ -1225,9 +1255,8 @@ func TestGroupConfigDecoding(t *testing.T) {
 			for _, raw := range []string{
 				`{"id":"g","name":"Group","mode":"quality","models":["m"]}`,
 				`{"id":"g","name":"Group","mode":"quality","models":[{"id":"m","cost":10}]}`,
+				`{"id":"g","name":"Group","mode":"quality","models":[{"id":"m","quality":50}]}`,
 				`{"id":"g","name":"Group","mode":"quality","models":[{"id":"m","quality":50,"cost":10}]}`,
-				`{"id":"g","name":"Group","mode":"quality","models":[{"id":"m"}]}`,
-				`{"id":"g","name":"Group","mode":"quality","models":[{"id":"m","quality":null}]}`,
 			} {
 				var group modelGroup
 				if err := decode(raw, &group); err == nil {
@@ -1262,19 +1291,20 @@ func TestWeightedCredentialRanking(t *testing.T) {
 }
 
 func TestDisabledGroupModelIsNotScored(t *testing.T) {
-	group := modelGroup{ID: "g", Mode: groupModeQuality, Models: []groupModel{{ID: "off", Quality: 100, Disabled: true}, {ID: "on", Quality: 50}}}
-	scores := scoreModels(group)
+	group := modelGroup{ID: "g", Mode: groupModeQuality, Models: []groupModel{{ID: "off", Disabled: true}, {ID: "on"}}}
+	scores := scoreModels(group, "")
 	if len(scores) != 1 || scores[0].Model != "on" {
 		t.Fatalf("scores = %+v, want only the enabled model", scores)
 	}
 	var parsed groupModel
-	if err := yaml.Unmarshal([]byte("{id: off, quality: 1, disabled: true}"), &parsed); err != nil || !parsed.Disabled {
+	if err := yaml.Unmarshal([]byte("{id: off, disabled: true}"), &parsed); err != nil || !parsed.Disabled {
 		t.Fatalf("yaml disabled = %+v, %v", parsed, err)
 	}
 }
 
 func TestSalvagedPartialOutputInTrailAndSkippedWhenSentBack(t *testing.T) {
 	resetHostState(t)
+	seedOrderedBenchmarks(t, "glm-5.3-uncensored", "deepseek-v4.1-flash-uncensored", "abliterated")
 	emitted := make(chan string, 16)
 	var forwardedBodies []string
 	fakeHost(t, []string{"glm-5.3-uncensored", "deepseek-v4.1-flash-uncensored", "abliterated"}, func(method string, payload any) (json.RawMessage, error) {
@@ -1352,8 +1382,9 @@ func TestSpeedModeScoresMeasuredSpeed(t *testing.T) {
 		delete(speedStats, slow)
 		speedMu.Unlock()
 	})
-	models := []groupModel{{ID: fast, Quality: 30}, {ID: slow, Quality: 90}, {ID: "speed-test-unknown", Quality: 30}}
-	scores := scoreModels(modelGroup{ID: "g", Mode: groupModeSpeed, Models: models})
+	seedTestBenchmarks(t, map[string]float64{fast: 30, slow: 90, "speed-test-unknown": 30})
+	models := []groupModel{{ID: fast}, {ID: slow}, {ID: "speed-test-unknown"}}
+	scores := scoreModels(modelGroup{ID: "g", Mode: groupModeSpeed, Models: models}, "")
 	want := []float64{(2*speedRating(200) + 30) / 3, (2*speedRating(25) + 90) / 3, (2*speedUnmeasuredRating + 30) / 3}
 	for i, score := range scores {
 		if math.Abs(score.Score-want[i]) > 1e-12 {
@@ -1363,7 +1394,7 @@ func TestSpeedModeScoresMeasuredSpeed(t *testing.T) {
 	if scores[0].Score <= scores[1].Score {
 		t.Fatalf("fast model %v does not outscore slow model %v in speed mode", scores[0].Score, scores[1].Score)
 	}
-	quality := scoreModels(modelGroup{ID: "g", Mode: groupModeQuality, Models: models})
+	quality := scoreModels(modelGroup{ID: "g", Mode: groupModeQuality, Models: models}, "")
 	if quality[1].Score <= quality[0].Score {
 		t.Fatalf("quality mode must ignore measured speed: %+v", quality)
 	}
@@ -1372,6 +1403,7 @@ func TestSpeedModeScoresMeasuredSpeed(t *testing.T) {
 func TestReliabilityPenaltyAndCacheWarmth(t *testing.T) {
 	const clean = "reliability-clean"
 	const noisy = "reliability-noisy"
+	seedTestBenchmarks(t, map[string]float64{noisy: 80, clean: 80, "a": 80, "b": 82})
 	speedMu.Lock()
 	speedStats[clean] = &modelSpeedStats{Samples: 1, TokensPerSecond: 100, Attempts: 10}
 	speedStats[noisy] = &modelSpeedStats{Samples: 1, TokensPerSecond: 100, Attempts: 10, Refusals: 6}
@@ -1383,8 +1415,8 @@ func TestReliabilityPenaltyAndCacheWarmth(t *testing.T) {
 		speedMu.Unlock()
 	})
 
-	models := []groupModel{{ID: noisy, Quality: 80}, {ID: clean, Quality: 80}}
-	scores := scoreModels(modelGroup{ID: "g", Mode: groupModeQuality, Models: models})
+	models := []groupModel{{ID: noisy}, {ID: clean}}
+	scores := scoreModels(modelGroup{ID: "g", Mode: groupModeQuality, Models: models}, "")
 	if scores[0].Score != 60 || scores[1].Score != 80 {
 		t.Fatalf("reliability scores = %+v, want noisy 60 and clean 80", scores)
 	}
@@ -1395,7 +1427,7 @@ func TestReliabilityPenaltyAndCacheWarmth(t *testing.T) {
 	// Cache-warmth bonus: a pinned model at equal score survives selection when its prefix cache is live.
 	resetHostState(t)
 	cfg := defaultPluginConfig()
-	group := modelGroup{ID: "g", Mode: groupModeQuality, Models: []groupModel{{ID: "a", Quality: 80}, {ID: "b", Quality: 82}}}
+	group := modelGroup{ID: "g", Mode: groupModeQuality, Models: []groupModel{{ID: "a"}, {ID: "b"}}}
 	now := time.Now()
 	payload := []byte(`{"messages":[{"role":"user","content":"work"}]}`)
 	recordServed(cfg, "session", group.ID, "a", "", payload, now)
@@ -1442,12 +1474,12 @@ func TestToolUseCountAndLoopTurn(t *testing.T) {
 
 func TestSpeedModeConfigValidation(t *testing.T) {
 	cfg := defaultPluginConfig()
-	cfg.Groups = []modelGroup{{ID: "g", Name: "G", Mode: groupModeSpeed, Models: []groupModel{{ID: "a", Quality: 40}}}}
+	cfg.Groups = []modelGroup{{ID: "g", Name: "G", Mode: groupModeSpeed, Models: []groupModel{{ID: "a"}}}}
 	if err := validateConfig(cfg); err != nil {
 		t.Fatalf("valid speed group rejected: %v", err)
 	}
 	var group modelGroup
-	if err := json.Unmarshal([]byte(`{"id":"g","name":"G","mode":"speed","models":[{"id":"a","quality":40,"speed":90}]}`), &group); err == nil {
+	if err := json.Unmarshal([]byte(`{"id":"g","name":"G","mode":"speed","models":[{"id":"a","speed":90}]}`), &group); err == nil {
 		t.Fatal("manual speed overrides are no longer part of the group schema")
 	}
 }
@@ -1533,10 +1565,11 @@ func TestQualityModePenalizesFirstTokenLatency(t *testing.T) {
 		}
 		speedMu.Unlock()
 	})
+	seedTestBenchmarks(t, map[string]float64{slow: 58.6, fast: 58.2, mid: 50})
 	group := modelGroup{ID: "g", Mode: groupModeQuality, Models: []groupModel{
-		{ID: slow, Quality: 58.6}, {ID: fast, Quality: 58.2}, {ID: mid, Quality: 50}, {ID: unmeasured, Quality: 50},
+		{ID: slow}, {ID: fast}, {ID: mid}, {ID: unmeasured},
 	}}
-	scores := scoreModels(group)
+	scores := scoreModels(group, "")
 	want := map[string][2]float64{slow: {10, 48.6}, fast: {0, 58.2}, mid: {5, 45}, unmeasured: {0, 50}}
 	for _, s := range scores {
 		w := want[s.Model]
@@ -1550,7 +1583,7 @@ func TestQualityModePenalizesFirstTokenLatency(t *testing.T) {
 	}
 
 	group.Mode = groupModeSpeed
-	for _, s := range scoreModels(group) {
+	for _, s := range scoreModels(group, "") {
 		if s.LatencyPenalty != 0 {
 			t.Fatalf("speed mode applied the quality latency penalty: %+v", s)
 		}
@@ -1559,6 +1592,7 @@ func TestQualityModePenalizesFirstTokenLatency(t *testing.T) {
 
 func TestRefusalRetryContinuesFromSalvagedDraft(t *testing.T) {
 	resetHostState(t)
+	seedOrderedBenchmarks(t, "glm-5.3-uncensored", "deepseek-v4.1-flash-uncensored", "abliterated")
 	var bodies []string
 	var tried []string
 	fakeHost(t, []string{"glm-5.3-uncensored", "abliterated"}, func(method string, payload any) (json.RawMessage, error) {
@@ -1608,6 +1642,7 @@ func TestRefusalRetryStopsAfterOneAttempt(t *testing.T) {
 		return json.Marshal(hostModelResponse{StatusCode: 200, Body: []byte(`{"served":"abliterated"}`)})
 	}, "only-cred")
 	setQuota(t, "only-cred", quotaWindow{Name: "daily", Remaining: 1, ResetAt: time.Now().Add(time.Hour)})
+	seedOrderedBenchmarks(t, "glm-5.3-uncensored", "deepseek-v4.1-flash-uncensored", "abliterated")
 
 	raw, errExec := executeGroup([]byte(`{"Model":"uncensored-models","SourceFormat":"openai","Format":"openai","Payload":"`+b64(`{"model":"uncensored-models","messages":[{"role":"user","content":"solve"}]}`)+`","host_callback_id":"cb"}`), groupConfig())
 	if errExec != nil {
@@ -1675,7 +1710,9 @@ func TestReliabilityDecayRecoversRefusingModel(t *testing.T) {
 func TestSkipsAgyForOversizedConversations(t *testing.T) {
 	resetHostState(t)
 	cfg := defaultPluginConfig()
-	group := modelGroup{ID: "g", Mode: groupModeQuality, Models: []groupModel{{ID: "agy/gemini-4-neon", Quality: 60}, {ID: "claude-opus-5-5", Quality: 58}}}
+	// Verify per-effort selection shifts which model wins based on the request's output_config.effort.
+	seedTestBenchmarks(t, map[string]float64{"agy/gemini-4-neon": 60, "claude-opus-5-5": 58})
+	group := modelGroup{ID: "g", Mode: groupModeQuality, Models: []groupModel{{ID: "agy/gemini-4-neon"}, {ID: "claude-opus-5-5"}}}
 	small := []byte(`{"messages":[{"role":"user","content":"hi"}]}`)
 	large := []byte(`{"messages":[{"role":"user","content":"` + strings.Repeat("x", agyInlinePromptBytes) + `"}]}`)
 
@@ -1695,5 +1732,48 @@ func TestSkipsAgyForOversizedConversations(t *testing.T) {
 	plan = planConversation(cfg, "", group, large, time.Now())
 	if plan.Scores[0].Excluded != "" {
 		t.Fatalf("skip_agy_staged_prompts off still excluded agy: %+v", plan.Scores)
+	}
+}
+
+func TestPerEffortSelectionChoosesBestModelForRequestedEffort(t *testing.T) {
+	benchmarkMu.Lock()
+	prev := benchmarkCache
+	benchmarkCache = benchmarkCatalog{
+		byKey: map[string]modelBenchmark{
+			"claude-fable-5-2": {
+				ModelName:       "Claude Fable 5.2 (Max)",
+				CodingComposite: 55.2,
+				ByEffort:        map[string]float64{"max": 55.2, "medium": 47.9},
+			},
+			"gemini-4-neon": {
+				ModelName:       "Gemini 4 Neon (Xhigh)",
+				CodingComposite: 54.8,
+				ByEffort:        map[string]float64{"xhigh": 54.8, "medium": 53.0},
+			},
+		},
+		fetchedAt: time.Now(),
+	}
+	benchmarkMu.Unlock()
+	t.Cleanup(func() {
+		benchmarkMu.Lock()
+		benchmarkCache = prev
+		benchmarkMu.Unlock()
+	})
+
+	resetHostState(t)
+	cfg := defaultPluginConfig()
+	group := modelGroup{ID: "g", Mode: groupModeQuality, Models: []groupModel{{ID: "claude-fable-5-2"}, {ID: "gemini-4-neon"}}}
+
+	medPlan := planConversation(cfg, "", group, []byte(`{"output_config":{"effort":"medium"},"messages":[{"role":"user","content":"hi"}]}`), time.Now())
+	if medPlan.Scores[0].Quality != 47.9 || medPlan.Scores[1].Quality != 53.0 {
+		t.Fatalf("medium effort qualities = (%.1f, %.1f), want (47.9, 53.0)", medPlan.Scores[0].Quality, medPlan.Scores[1].Quality)
+	}
+	if model, ok := medPlan.nextModel(0); !ok || model != "gemini-4-neon" {
+		t.Fatalf("medium effort picked %q, want gemini-4-neon", model)
+	}
+
+	maxPlan := planConversation(cfg, "", group, []byte(`{"output_config":{"effort":"max"},"messages":[{"role":"user","content":"hi"}]}`), time.Now())
+	if maxPlan.Scores[0].Quality != 55.2 || maxPlan.Scores[1].Quality != 54.8 {
+		t.Fatalf("max effort qualities = (%.1f, %.1f), want (55.2, 54.8)", maxPlan.Scores[0].Quality, maxPlan.Scores[1].Quality)
 	}
 }

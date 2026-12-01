@@ -186,13 +186,14 @@ type modelScore struct {
 	Excluded       string  `json:"excluded,omitempty"`
 }
 
-func scoreModels(group modelGroup) []modelScore {
+func scoreModels(group modelGroup, effort string) []modelScore {
 	scores := make([]modelScore, 0, len(group.Models))
 	for _, model := range group.Models {
 		if model.Disabled {
 			continue
 		}
-		quality := qualityRatingWithReliability(model.ID, model.Quality)
+		baseQuality := benchmarkQualityForModel(model.ID, effort)
+		quality := qualityRatingWithReliability(model.ID, baseQuality)
 		speed := 0.0
 		latencyPenalty := 0.0
 		var score float64
@@ -206,7 +207,7 @@ func scoreModels(group modelGroup) []modelScore {
 		default:
 			panic(fmt.Errorf("group %s has invalid mode %q", group.ID, group.Mode))
 		}
-		scores = append(scores, modelScore{Model: model.ID, Quality: model.Quality, Speed: speed, Reliability: reliabilityRating(measuredStats(model.ID)), LatencyPenalty: latencyPenalty, Score: score})
+		scores = append(scores, modelScore{Model: model.ID, Quality: baseQuality, Speed: speed, Reliability: reliabilityRating(measuredStats(model.ID)), LatencyPenalty: latencyPenalty, Score: score})
 	}
 	return scores
 }
@@ -221,7 +222,7 @@ func measuredStats(model string) *modelSpeedStats {
 
 // Selection only happens at conversation boundaries or when the pinned model is unusable.
 func planConversation(cfg pluginConfig, session string, group modelGroup, payload []byte, now time.Time) groupRoutingPlan {
-	plan := groupRoutingPlan{Scores: scoreModels(group)}
+	plan := groupRoutingPlan{Scores: scoreModels(group, requestEffort(payload))}
 	stateMu.Lock()
 	var state *conversationState
 	if session != "" {

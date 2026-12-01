@@ -271,11 +271,11 @@ func TestSpeedScoringIncorporatesTTFTPenalty(t *testing.T) {
 		Name: "Speed First",
 		Mode: groupModeSpeed,
 		Models: []groupModel{
-			{ID: highLatency, Quality: 80},
-			{ID: lowLatency, Quality: 80},
+			{ID: highLatency},
+			{ID: lowLatency},
 		},
 	}
-	scores := scoreModels(group)
+	scores := scoreModels(group, "")
 	if len(scores) != 2 {
 		t.Fatalf("scores = %+v", scores)
 	}

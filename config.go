@@ -328,7 +328,7 @@ func pluginRegistration() registration {
 				{Name: "min_remaining", Type: "number", Default: 0.02, Description: "Quota fraction (0-1) every window of a credential must keep for it to be used."},
 				{Name: "idle_minutes", Type: "integer", Default: 5, Description: "Minutes without a prompt after which a credential binding may re-rank (0 disables credential affinity). Group model bindings last until compaction, reset, or failure."},
 				{Name: "stream_prefetch_bytes", Type: "integer", Default: 128, Description: "Bytes of visible text a smart group stream buffers and checks for refusals before forwarding to the client."},
-				{Name: "groups", Type: "array", Description: "Smart Groups ({id, name, mode: quality|speed, models: [{id, disabled?}]}). Quality comes automatically from Artificial Analysis Coding Composite (per effort level when available); weighted selection among models within 3 score points of the best; conversations stay pinned until compaction, reset, or failure."},
+				{Name: "groups", Type: "array", Description: "Smart Groups ({id, name, mode: quality|speed, models: [{id, disabled?}]}). Quality comes automatically from Artificial Analysis Intelligence Index (per effort level, empirically scaled for single-row models); softmax weighted selection across all eligible models; conversations stay pinned until compaction, reset, or failure."},
 				{Name: "features", Type: "object", Description: "Safeguard and client-wire adaptation toggles and custom notice_prefix."},
 			},
 		},

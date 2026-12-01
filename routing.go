@@ -163,8 +163,10 @@ func logRoutingLocked(group modelGroup, key, event, detail string) {
 }
 
 const (
-	modelScoreTolerance   = 3.0
-	modelScoreTemperature = 1.0
+	// Softmax temperature over all eligible models' scores (0-100 scale):
+	// T=10 turns a 5-point gap into ~60/35 and a 25-point gap into ~5%, so every model
+	// still gets occasional traffic to measure speed/latency while top models take the majority.
+	modelScoreTemperature = 10.0
 	// CacheWarmBonus lifts the pinned model's score while its provider prefix cache is live, so a
 	// competitor must beat it by more than the bonus before selection invalidates the cache.
 	cacheWarmBonus = 2.0
@@ -276,7 +278,7 @@ func planConversation(cfg pluginConfig, session string, group modelGroup, payloa
 	setSelectionProbabilities(plan.Scores, active, plan.Sticky)
 	if session != "" {
 		stateMu.Lock()
-		reason := "weighted selection among close scores"
+		reason := "weighted selection across eligible models"
 		if plan.Sticky {
 			reason = "conversation pinned to " + active
 		}
@@ -303,7 +305,7 @@ func setSelectionProbabilities(scores []modelScore, active string, sticky bool) 
 			if scores[i].Model == active {
 				scores[i].Probability = 1
 			}
-		} else if best-scores[i].Score <= modelScoreTolerance {
+		} else {
 			scores[i].Probability = math.Exp((scores[i].Score - best) / modelScoreTemperature)
 			total += scores[i].Probability
 		}

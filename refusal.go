@@ -329,7 +329,7 @@ func buildGroupNotice(cfg pluginConfig, group modelGroup, attempts []groupAttemp
 			}
 			failedChain = append(failedChain, fmt.Sprintf("`%s` (%s, %s)", attempt.Model, secs, reason))
 		} else if !strings.Contains(attempt.Result, "(cache warm)") {
-			if best-scoreOf[attempt.Model] > modelScoreTolerance {
+			if best-scoreOf[attempt.Model] > 3.0 {
 				continue
 			}
 			rawDetail := strings.TrimPrefix(attempt.Result, "skipped: ")

@@ -30,6 +30,21 @@ func seedOrderedBenchmarks(t *testing.T, ids ...string) {
 		scores[id] = 90 - 20*float64(i)
 	}
 	seedTestBenchmarks(t, scores)
+	speedMu.Lock()
+	for _, id := range ids {
+		delete(speedStats, id)
+	}
+	speedMu.Unlock()
+	prevRand := groupRandFloat64
+	groupRandFloat64 = func() float64 { return 0 }
+	t.Cleanup(func() {
+		groupRandFloat64 = prevRand
+		speedMu.Lock()
+		for _, id := range ids {
+			delete(speedStats, id)
+		}
+		speedMu.Unlock()
+	})
 }
 
 func seedTestBenchmarks(t *testing.T, scores map[string]float64) {
@@ -38,7 +53,7 @@ func seedTestBenchmarks(t *testing.T, scores map[string]float64) {
 	prev := benchmarkCache
 	next := make(map[string]modelBenchmark, len(scores))
 	for id, sc := range scores {
-		next[normalizeBenchmarkKey(id)] = modelBenchmark{ModelName: id, CodingComposite: sc}
+		next[normalizeBenchmarkKey(id)] = modelBenchmark{ModelName: id, Intelligence: sc}
 	}
 	benchmarkCache = benchmarkCatalog{byKey: next, fetchedAt: time.Now()}
 	benchmarkMu.Unlock()
@@ -355,7 +370,7 @@ func TestExecuteGroupStreamFallsThroughSafeguardRefusalAndRemembersSession(t *te
 	if !strings.Contains(streamOut, "Here is the answer.") {
 		t.Fatalf("emitted stream = %q, want answer from abliterated", streamOut)
 	}
-	if !strings.Contains(streamOut, "`glm-5.3-uncensored` (0s, refusal: cyber) → `glm-5.3-uncensored` (0s, refusal: cyber) → `deepseek-v4.1-flash-uncensored` (0s, refusal: regex) → `deepseek-v4.1-flash-uncensored` (0s, refusal: regex) → using `abliterated` (AA Code 50.0) from here onwards") {
+	if !strings.Contains(streamOut, "`glm-5.3-uncensored` (0s, refusal: cyber) → `glm-5.3-uncensored` (0s, refusal: cyber) → `deepseek-v4.1-flash-uncensored` (0s, refusal: regex) → `deepseek-v4.1-flash-uncensored` (0s, refusal: regex) → using `abliterated` (AA Intel 50.0) from here onwards") {
 		t.Fatalf("emitted stream missing fallback notice: %q", streamOut)
 	}
 	if strings.Join(openedModels, ",") != "glm-5.3-uncensored,glm-5.3-uncensored,deepseek-v4.1-flash-uncensored,deepseek-v4.1-flash-uncensored,abliterated" {
@@ -604,8 +619,11 @@ func TestProgrammaticCompactionResetAndCapabilitySkips(t *testing.T) {
 
 	compactedPayload := []byte(`{"messages":[{"text":"compacted summary"}]}`)
 	plan4 := planConversation(cfg, sess, group, compactedPayload, now.Add(25*time.Minute))
-	if plan4.Err != nil || !plan4.Compacted || plan4.Sticky || plan4.PrevModel != "" || plan4.Scores[0].Probability != 1 || len(plan4.Skipped) != 0 {
-		t.Fatalf("plan4 after compaction = %+v, want compaction and m1 selected", plan4)
+	if plan4.Err != nil || !plan4.Compacted || plan4.Sticky || plan4.PrevModel != "" || plan4.Scores[0].Probability <= plan4.Scores[1].Probability || len(plan4.Skipped) != 0 {
+		t.Fatalf("plan4 after compaction = %+v, want compaction and m1 favored", plan4)
+	}
+	if model, ok := plan4.nextModel(0); !ok || model != "m1" {
+		t.Fatalf("plan4 draw = %q, %v, want m1", model, ok)
 	}
 }
 
@@ -907,23 +925,32 @@ func TestGroupModesSelectDifferentPreferredModels(t *testing.T) {
 			if plan.Err != nil || plan.Sticky || len(plan.Skipped) != 0 {
 				t.Fatalf("new conversation plan = %+v", plan)
 			}
-			if model, ok := plan.nextModel(math.Nextafter(1, 0)); !ok || model != tc.want {
-				t.Fatalf("%s selected %q, %v, want %q", tc.mode, model, ok, tc.want)
+			bestIdx := 0
+			for i := range plan.Scores {
+				if plan.Scores[i].Probability > plan.Scores[bestIdx].Probability {
+					bestIdx = i
+				}
+			}
+			if plan.Scores[bestIdx].Model != tc.want {
+				t.Fatalf("%s highest probability model = %q (%+v), want %q", tc.mode, plan.Scores[bestIdx].Model, plan.Scores, tc.want)
 			}
 		})
 	}
 }
 
 func TestGroupSelectionShortlistProbabilities(t *testing.T) {
+	e5 := math.Exp(-5.0 / modelScoreTemperature)
+	e25 := math.Exp(-25.0 / modelScoreTemperature)
+	tot3 := 1 + e5 + e25
+	e4 := math.Exp(-4.0 / modelScoreTemperature)
 	for _, tc := range []struct {
 		name   string
 		scores []modelScore
 		want   []float64
 	}{
 		{"equal", []modelScore{{Model: "a", Score: 10}, {Model: "b", Score: 10}, {Model: "c", Score: 10}}, []float64{1.0 / 3, 1.0 / 3, 1.0 / 3}},
-		{"near", []modelScore{{Model: "a", Score: 10}, {Model: "b", Score: 9}}, []float64{1 / (1 + math.Exp(-1)), math.Exp(-1) / (1 + math.Exp(-1))}},
-		{"threshold inclusive", []modelScore{{Model: "a", Score: -10}, {Model: "b", Score: -13}, {Model: "c", Score: -13.0001}}, []float64{1 / (1 + math.Exp(-3)), math.Exp(-3) / (1 + math.Exp(-3)), 0}},
-		{"excluded best", []modelScore{{Model: "a", Score: 100, Excluded: "refusal"}, {Model: "b", Score: 10}, {Model: "c", Score: 6}}, []float64{0, 1, 0}},
+		{"spread 40/35/15", []modelScore{{Model: "a", Score: 40}, {Model: "b", Score: 35}, {Model: "c", Score: 15}}, []float64{1 / tot3, e5 / tot3, e25 / tot3}},
+		{"excluded best", []modelScore{{Model: "a", Score: 100, Excluded: "refusal"}, {Model: "b", Score: 10}, {Model: "c", Score: 6}}, []float64{0, 1 / (1 + e4), e4 / (1 + e4)}},
 		{"all excluded", []modelScore{{Model: "a", Score: 10, Excluded: "refusal"}, {Model: "b", Score: 10, Excluded: "no tools"}}, []float64{0, 0}},
 		{"empty", nil, nil},
 	} {
@@ -953,7 +980,7 @@ func TestGroupSelectionBoundaryDraws(t *testing.T) {
 		{"upper bound", math.Nextafter(1, 0), "b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			plan := groupRoutingPlan{Scores: []modelScore{{Model: "excluded", Score: 100, Excluded: "refusal"}, {Model: "a", Score: 10}, {Model: "outside", Score: 0}, {Model: "b", Score: 10}}}
+			plan := groupRoutingPlan{Scores: []modelScore{{Model: "excluded", Score: 100, Excluded: "refusal"}, {Model: "a", Score: 10}, {Model: "also-excluded", Score: 0, Excluded: "cooldown"}, {Model: "b", Score: 10}}}
 			setSelectionProbabilities(plan.Scores, "", false)
 			if model, ok := plan.nextModel(tc.draw); !ok || model != tc.want {
 				t.Fatalf("nextModel(%v) = %q, %v, want %q", tc.draw, model, ok, tc.want)
@@ -972,16 +999,21 @@ func TestGroupFallbackRecalculatesShortlist(t *testing.T) {
 	group := modelGroup{ID: "g", Mode: groupModeQuality, Models: []groupModel{{ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "d"}}}
 	plan := groupRoutingPlan{Scores: scoreModels(group, "")}
 	setSelectionProbabilities(plan.Scores, "", false)
-	if plan.Scores[2].Probability != 0 || plan.Scores[3].Probability != 0 {
-		t.Fatalf("initial shortlist = %+v", plan.Scores)
+	for i, sc := range plan.Scores {
+		if sc.Probability <= 0 {
+			t.Fatalf("all eligible models must have non-zero probability, got scores[%d] = %+v", i, sc)
+		}
 	}
 	if model, ok := plan.nextModel(0); !ok || model != "a" {
 		t.Fatalf("first draw = %q, %v", model, ok)
 	}
-	// The second model is 2.5 points behind the best, so it re-enters the pool alone once the best is attempted.
-	wantB := 1 / (1 + math.Exp(-2.5))
-	if math.Abs(plan.Scores[1].Probability-wantB) > 1e-12 || math.Abs(plan.Scores[2].Probability-(1-wantB)) > 1e-12 || plan.Scores[3].Probability != 0 {
-		t.Fatalf("fallback shortlist = %+v", plan.Scores)
+	// After removing a, remaining probabilities normalize over b, c, d.
+	eb := 1.0
+	ec := math.Exp(-2.5 / modelScoreTemperature)
+	ed := math.Exp(-17.5 / modelScoreTemperature)
+	tot := eb + ec + ed
+	if math.Abs(plan.Scores[1].Probability-eb/tot) > 1e-12 || math.Abs(plan.Scores[2].Probability-ec/tot) > 1e-12 || math.Abs(plan.Scores[3].Probability-ed/tot) > 1e-12 {
+		t.Fatalf("fallback probabilities = %+v", plan.Scores)
 	}
 	for _, want := range []string{"b", "c", "d"} {
 		if model, ok := plan.nextModel(0); !ok || model != want {
@@ -1012,7 +1044,7 @@ func TestGroupIdleStickinessAndReselection(t *testing.T) {
 				if model, ok := plan.nextModel(0); !ok || model != "pinned" {
 					t.Fatalf("sticky draw = %q, %v", model, ok)
 				}
-				if plan.Sticky || plan.Scores[0].Probability != 1 {
+				if plan.Sticky || plan.Scores[0].Probability <= plan.Scores[1].Probability {
 					t.Fatalf("sticky fallback not recalculated: %+v", plan)
 				}
 				if model, ok := plan.nextModel(0); !ok || model != "best" {
@@ -1022,19 +1054,19 @@ func TestGroupIdleStickinessAndReselection(t *testing.T) {
 				removed := group
 				removed.Models = group.Models[:2]
 				plan = planConversation(cfg, "session", removed, payload, now.Add(24*time.Hour))
-				if plan.Err != nil || plan.Sticky || plan.PrevModel != "pinned" || plan.Scores[0].Probability != 1 {
+				if plan.Err != nil || plan.Sticky || plan.PrevModel != "pinned" || plan.Scores[0].Probability <= plan.Scores[1].Probability {
 					t.Fatalf("removed current model plan = %+v", plan)
 				}
 
 				recordConversationFailure("session", group.ID, "pinned", "refusal (cyber)", payload, now)
 				plan = planConversation(cfg, "session", group, payload, now.Add(24*time.Hour))
-				if plan.Err != nil || plan.Sticky || len(plan.Skipped) != 1 || plan.Scores[2].Excluded == "" || plan.Scores[0].Probability != 1 {
+				if plan.Err != nil || plan.Sticky || len(plan.Skipped) != 1 || plan.Scores[2].Excluded == "" || plan.Scores[0].Probability <= plan.Scores[1].Probability {
 					t.Fatalf("failed current model plan = %+v", plan)
 				}
 
 				drainConversationState("session", group.ID)
 				plan = planConversation(cfg, "session", group, payload, now.Add(24*time.Hour))
-				if plan.Err != nil || plan.Sticky || plan.PrevModel != "" || len(plan.Skipped) != 0 || plan.Scores[0].Probability != 1 {
+				if plan.Err != nil || plan.Sticky || plan.PrevModel != "" || len(plan.Skipped) != 0 || plan.Scores[0].Probability <= plan.Scores[1].Probability {
 					t.Fatalf("drained plan = %+v", plan)
 				}
 			})
@@ -1578,8 +1610,8 @@ func TestQualityModePenalizesFirstTokenLatency(t *testing.T) {
 		}
 	}
 	setSelectionProbabilities(scores, "", false)
-	if scores[1].Probability != 1 || scores[0].Probability != 0 {
-		t.Fatalf("selection = %+v, want only the fast model in the pool", scores)
+	if scores[1].Probability <= scores[0].Probability || scores[1].Probability <= scores[3].Probability {
+		t.Fatalf("selection = %+v, want the fast model to have the highest share", scores)
 	}
 
 	group.Mode = groupModeSpeed
@@ -1741,14 +1773,14 @@ func TestPerEffortSelectionChoosesBestModelForRequestedEffort(t *testing.T) {
 	benchmarkCache = benchmarkCatalog{
 		byKey: map[string]modelBenchmark{
 			"claude-fable-5-2": {
-				ModelName:       "Claude Fable 5.2 (Max)",
-				CodingComposite: 55.2,
-				ByEffort:        map[string]float64{"max": 55.2, "medium": 47.9},
+				ModelName:    "Claude Fable 5.2 (Max)",
+				Intelligence: 64.8,
+				ByEffort:     map[string]float64{"max": 64.8, "medium": 56.3},
 			},
 			"gemini-4-neon": {
-				ModelName:       "Gemini 4 Neon (Xhigh)",
-				CodingComposite: 54.8,
-				ByEffort:        map[string]float64{"xhigh": 54.8, "medium": 53.0},
+				ModelName:    "Gemini 4 Neon (Xhigh)",
+				Intelligence: 61.5,
+				ByEffort:     map[string]float64{"xhigh": 61.5, "medium": 54.9},
 			},
 		},
 		fetchedAt: time.Now(),
@@ -1765,15 +1797,15 @@ func TestPerEffortSelectionChoosesBestModelForRequestedEffort(t *testing.T) {
 	group := modelGroup{ID: "g", Mode: groupModeQuality, Models: []groupModel{{ID: "claude-fable-5-2"}, {ID: "gemini-4-neon"}}}
 
 	medPlan := planConversation(cfg, "", group, []byte(`{"output_config":{"effort":"medium"},"messages":[{"role":"user","content":"hi"}]}`), time.Now())
-	if medPlan.Scores[0].Quality != 47.9 || medPlan.Scores[1].Quality != 53.0 {
-		t.Fatalf("medium effort qualities = (%.1f, %.1f), want (47.9, 53.0)", medPlan.Scores[0].Quality, medPlan.Scores[1].Quality)
+	if medPlan.Scores[0].Quality != 56.3 || medPlan.Scores[1].Quality != 54.9 {
+		t.Fatalf("medium effort qualities = (%.1f, %.1f), want (56.3, 54.9)", medPlan.Scores[0].Quality, medPlan.Scores[1].Quality)
 	}
-	if model, ok := medPlan.nextModel(0); !ok || model != "gemini-4-neon" {
-		t.Fatalf("medium effort picked %q, want gemini-4-neon", model)
+	if model, ok := medPlan.nextModel(0); !ok || model != "claude-fable-5-2" {
+		t.Fatalf("medium effort picked %q, want claude-fable-5-2", model)
 	}
 
 	maxPlan := planConversation(cfg, "", group, []byte(`{"output_config":{"effort":"max"},"messages":[{"role":"user","content":"hi"}]}`), time.Now())
-	if maxPlan.Scores[0].Quality != 55.2 || maxPlan.Scores[1].Quality != 54.8 {
-		t.Fatalf("max effort qualities = (%.1f, %.1f), want (55.2, 54.8)", maxPlan.Scores[0].Quality, maxPlan.Scores[1].Quality)
+	if maxPlan.Scores[0].Quality != 64.8 || maxPlan.Scores[1].Quality != 61.5 {
+		t.Fatalf("max effort qualities = (%.1f, %.1f), want (64.8, 61.5)", maxPlan.Scores[0].Quality, maxPlan.Scores[1].Quality)
 	}
 }

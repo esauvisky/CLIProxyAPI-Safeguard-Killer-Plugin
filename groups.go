@@ -107,6 +107,9 @@ type hostStreamEmit struct {
 	HostCallbackID string `json:"host_callback_id,omitempty"`
 }
 
+// groupRandFloat64 is the random draw source for weighted model selection; unit tests replace it for deterministic order.
+var groupRandFloat64 = rand.Float64
+
 // groupAttempt is one target model tried (or skipped) for a group request.
 type groupAttempt struct {
 	Model    string        `json:"model"`
@@ -200,7 +203,7 @@ func executeGroup(raw []byte, cfg pluginConfig) ([]byte, error) {
 	if plan.Err != nil {
 		return nil, plan.Err
 	}
-	for model, available := plan.nextModel(rand.Float64()); available; model, available = plan.nextModel(rand.Float64()) {
+	for model, available := plan.nextModel(groupRandFloat64()); available; model, available = plan.nextModel(groupRandFloat64()) {
 		body, errBody := attemptBody(sanitizedPayload, model, cfg, "")
 		if errBody != nil {
 			return nil, errBody
@@ -326,7 +329,7 @@ func executeGroupStream(raw []byte, cfg pluginConfig) ([]byte, error) {
 	if plan.Err != nil {
 		return nil, plan.Err
 	}
-	for model, available := plan.nextModel(rand.Float64()); available; model, available = plan.nextModel(rand.Float64()) {
+	for model, available := plan.nextModel(groupRandFloat64()); available; model, available = plan.nextModel(groupRandFloat64()) {
 		body, errBody := attemptBody(sanitizedPayload, model, cfg, "")
 		if errBody != nil {
 			return nil, errBody

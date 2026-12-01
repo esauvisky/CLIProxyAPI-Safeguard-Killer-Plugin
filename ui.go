@@ -578,7 +578,7 @@ const uiHTML = `<!doctype html>
   .group-models th.num, .group-models td.num { text-align: right; }
   .group-models .input { width: 100%; }
   .group-models .col-model { min-width: 220px; }
-  .group-models .col-quality { width: 108px; }
+  .group-models .col-quality { width: 210px; }
   .group-models .col-speed { width: 200px; }
   .group-models .col-score { width: 148px; }
   .group-models .col-share { width: 210px; }
@@ -690,15 +690,45 @@ const uiHTML = `<!doctype html>
   <div id="mgmtErrorBanner" class="banner" style="display:none;"></div>
 
   <nav class="tabs" id="tabBar">
-    <button class="tab-btn active" data-tab="settings">General Settings</button>
-    <button class="tab-btn" data-tab="groups">Smart Groups <span class="badge" id="tabGroupCount">0</span></button>
+    <button class="tab-btn active" data-tab="groups">Smart Groups <span class="badge" id="tabGroupCount">0</span></button>
+    <button class="tab-btn" data-tab="settings">General Settings</button>
     <button class="tab-btn" data-tab="sessions">Sessions <span class="badge" id="tabSessCount">0</span></button>
     <button class="tab-btn" data-tab="decisions">Recent Decisions <span class="badge" id="tabDecCount">0</span></button>
     <button class="tab-btn" data-tab="inspector">Payload Inspector <span class="badge" id="tabPayCount">0</span></button>
     <button class="tab-btn" data-tab="credentials">Credentials <span class="badge" id="tabCredCount">0</span></button>
   </nav>
 
-  <div class="tab-pane active" id="pane-settings">
+  <div class="tab-pane active" id="pane-groups">
+    <section class="card">
+      <div class="card-header">
+        <h2 class="card-title">Smart Groups</h2>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px;">
+            <span class="subtle">Preview effort</span>
+            <select class="input" id="effortPreview" style="width:auto; padding:4px 8px; font-size:12px;" onchange="renderGroups()">
+              <option value="">Default (best)</option>
+              <option value="minimal">minimal</option>
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+              <option value="xhigh">xhigh</option>
+              <option value="max">max</option>
+            </select>
+          </label>
+          <span class="subtle small" id="aaStatus"></span>
+          <button class="btn sm" id="refreshAABtn" onclick="refreshBenchmarks()">Refresh AA scores</button>
+          <span class="subtle small" id="speedStatus"></span>
+          <button class="btn sm" id="refreshSpeedBtn" onclick="refreshSpeedSamples()">Update speed samples</button>
+          <button class="btn sm" data-action="add-group" id="addGroupBtn">Add group</button>
+        </div>
+      </div>
+      <p class="card-desc">A Smart Group exposes a single virtual model ID that automatically routes around safeguard refusals, content filters, scope-gate lectures, capability mismatches, and quota exhaustion across multiple models. Quality comes automatically from Artificial Analysis Coding Composite (average of FrontierCode 2.0 and Terminal-Bench 4.1, per effort level when available; neutral 50 if unscored). Speed uses the measured throughput of completed responses (EWMA; neutral 50 before samples). List order does not affect selection. The chosen model stays sticky across idle gaps until compaction, reset, or becoming unusable.</p>
+      <div class="groups" id="groupsEditor"></div>
+      <datalist id="modelList"></datalist>
+    </section>
+  </div>
+
+  <div class="tab-pane" id="pane-settings">
     <section class="card">
       <div class="card-header"><h2 class="card-title">Router &amp; Quota Settings</h2></div>
       <div class="form-grid" id="settingsForm">
@@ -825,24 +855,6 @@ const uiHTML = `<!doctype html>
           <input class="input mono" type="text" placeholder="⚡ [Safeguard Killer] " data-field="features.notice_prefix" data-feature-text="notice_prefix">
           <span class="hint">Prefix prepended to client fallback/switch notices (stripped from model context on subsequent turns).</span></label>
       </div>
-    </section>
-  </div>
-
-  <div class="tab-pane" id="pane-groups">
-    <section class="card">
-      <div class="card-header">
-        <h2 class="card-title">Smart Groups</h2>
-        <div style="display:flex; gap:8px; align-items:center;">
-          <span class="subtle small" id="aaStatus"></span>
-          <button class="btn sm" id="refreshAABtn" onclick="refreshBenchmarks()">Refresh AA scores</button>
-          <span class="subtle small" id="speedStatus"></span>
-          <button class="btn sm" id="refreshSpeedBtn" onclick="refreshSpeedSamples()">Update speed samples</button>
-          <button class="btn sm" data-action="add-group" id="addGroupBtn">Add group</button>
-        </div>
-      </div>
-      <p class="card-desc">A Smart Group exposes a single virtual model ID that automatically routes around safeguard refusals, content filters, scope-gate lectures, capability mismatches, and quota exhaustion across multiple models. Choose Quality first or Speed first and rate each model's quality from 0 to 100. Speed first uses the measured throughput of completed responses, averaged with an EWMA; Quality first ignores it. List order does not affect selection. The chosen model stays sticky across idle gaps until compaction, reset, or becoming unusable.</p>
-      <div class="groups" id="groupsEditor"></div>
-      <datalist id="modelList"></datalist>
     </section>
   </div>
 
@@ -1161,7 +1173,7 @@ function canonConfig(cfg) {
     min_remaining: cfg.min_remaining,
     idle_minutes: cfg.idle_minutes,
     stream_prefetch_bytes: cfg.stream_prefetch_bytes,
-    groups: groupsOf(cfg).map(g => ({ id: g.id, name: g.name, mode: g.mode, models: g.models.map(m => ({ id: m.id, quality: m.quality, disabled: m.disabled === true })) })),
+    groups: groupsOf(cfg).map(g => ({ id: g.id, name: g.name, mode: g.mode, models: g.models.map(m => ({ id: m.id, disabled: m.disabled === true })) })),
     features: featuresOf(cfg),
   });
 }
@@ -1179,7 +1191,7 @@ function loadDraft(cfg) {
       key: '',
     },
     features: featuresOf(cfg),
-    groups: groupsOf(cfg).map(g => ({ id: g.id, name: g.name, mode: g.mode, models: g.models.map(m => ({ id: m.id, quality: String(m.quality), disabled: m.disabled === true })), pending: '' })),
+    groups: groupsOf(cfg).map(g => ({ id: g.id, name: g.name, mode: g.mode, models: g.models.map(m => ({ id: m.id, disabled: m.disabled === true })), pending: '' })),
   };
   draftSourceCanon = canonConfig(cfg);
   for (const el of document.querySelectorAll('[data-setting]')) el.value = draft.settings[el.dataset.setting];
@@ -1222,7 +1234,7 @@ function validateDraft() {
   const groups = draft.groups.map(g => ({
     id: g.id.trim(), name: g.name.trim(), mode: g.mode,
     models: g.models.map(m => {
-      const out = { id: m.id.trim(), quality: parseNum(m.quality) };
+      const out = { id: m.id.trim() };
       if (m.disabled) out.disabled = true;
       return out;
     }),
@@ -1242,7 +1254,6 @@ function validateDraft() {
       if (m.id === '') errors.push(['groups.' + i + '.models.' + j + '.id', label + ': model #' + (j + 1) + ' is empty']);
       else if (modelIDs.has(m.id)) errors.push(['groups.' + i + '.models.' + j + '.id', label + ': duplicate model ' + m.id]);
       modelIDs.add(m.id);
-      if (!Number.isFinite(m.quality) || m.quality < 0 || m.quality > 100) errors.push(['groups.' + i + '.models.' + j + '.quality', label + ': model #' + (j + 1) + ' quality must be a number from 0 to 100']);
     });
   });
   groups.forEach((g, i) => {
@@ -1407,16 +1418,54 @@ function latencyPenalty(m) {
   return Math.round(LATENCY_MAX_PENALTY * Math.min(1, frac));
 }
 
+const EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+function previewEffort() {
+  const el = document.getElementById('effortPreview');
+  return el ? el.value : '';
+}
+
+function modelPinnedEffort(modelID) {
+  const norm = String(modelID || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  for (const lvl of EFFORT_LEVELS) {
+    if (norm.endsWith('-' + lvl)) return lvl;
+  }
+  return '';
+}
+
+function effectiveQuality(m, effort) {
+  const b = benchmarkFor(m.id);
+  if (!b) return { rating: 50, source: 'unscored', bench: null, effortUsed: '' };
+  if (effort && !modelPinnedEffort(m.id) && b.by_effort && b.by_effort[effort] > 0) {
+    return { rating: b.by_effort[effort], source: 'effort', bench: b, effortUsed: effort };
+  }
+  if (b.coding_composite > 0) return { rating: b.coding_composite, source: 'coding', bench: b, effortUsed: '' };
+  if (b.intelligence > 0) return { rating: b.intelligence, source: 'intel', bench: b, effortUsed: '' };
+  return { rating: 50, source: 'unscored', bench: b, effortUsed: '' };
+}
+
+function reliabilityPenalty(m) {
+  const stats = measuredSpeed(m.id);
+  if (!stats || !(stats.attempts > 0)) return 0;
+  const fails = (stats.refusals || 0) + 0.5 * (stats.filter_refusals || 0) + (stats.empty_responses || 0) + (stats.loop_turns || 0);
+  const rate = fails / stats.attempts;
+  return Math.round(20 * Math.min(1, Math.max(0, rate / 0.3)));
+}
+
 function draftModelScores(g) {
+  const effort = previewEffort();
   const out = g.models.map(m => {
-    const q = parseNum(String(m.quality));
+    const qInfo = effectiveQuality(m, effort);
     const sp = effectiveSpeed(m).rating;
-    const valid = Number.isFinite(q) && q >= 0 && q <= 100;
-    if (m.disabled) return { valid: true, disabled: true };
-    if (!valid || !GROUP_MODES.includes(g.mode)) return { valid: false };
+    if (m.disabled) return { valid: true, disabled: true, qInfo: qInfo };
+    if (!GROUP_MODES.includes(g.mode)) return { valid: false, qInfo: qInfo };
+    const relPen = reliabilityPenalty(m);
+    const adjQ = Math.max(0, qInfo.rating - relPen);
     const penalty = g.mode === 'quality' ? latencyPenalty(m) : 0;
-    const score = g.mode === 'quality' ? Math.max(0, q - penalty) : (2 * sp + q) / 3;
-    return { valid: true, disabled: false, score: score, latencyPenalty: penalty, probability: 0, gap: 0, inPool: false };
+    const score = g.mode === 'quality' ? Math.max(0, adjQ - penalty) : (2 * sp + adjQ) / 3;
+    const stats = measuredSpeed(m.id);
+    const rel = stats && stats.attempts > 0 ? stats.reliability : 100;
+    return { valid: true, disabled: false, qInfo: qInfo, score: score, reliability: rel, latencyPenalty: penalty, probability: 0, gap: 0, inPool: false };
   });
   let best = -Infinity;
   for (const e of out) if (e.valid && !e.disabled && e.score > best) best = e.score;
@@ -1442,22 +1491,44 @@ function benchmarkFor(modelID) {
 function formatAATooltip(b) {
   const parts = [];
   if (b.model_name) parts.push(b.model_name);
-  if (b.coding_agent > 0) parts.push('Coding Agent: ' + b.coding_agent.toFixed(1));
-  if (b.intelligence > 0) parts.push('Intelligence: ' + b.intelligence.toFixed(1));
+  if (b.coding_composite > 0) parts.push('AA Code: ' + b.coding_composite.toFixed(1));
   if (b.frontier_code > 0) parts.push('FrontierCode 2.0: ' + b.frontier_code.toFixed(1));
-  if (b.terminal_bench > 0) parts.push('Terminal-Bench 4.0: ' + b.terminal_bench.toFixed(1));
-  if (b.cost_usd > 0) parts.push('Cost/task: $' + b.cost_usd.toFixed(2));
-  if (b.wall_time_sec > 0) parts.push('Time/task: ' + Math.round(b.wall_time_sec) + 's');
-  if (b.coding_agent > 0) parts.push('Refusals: ' + (b.refused_attempts || 0));
+  if (b.terminal_bench > 0) parts.push('Terminal-Bench 4.1: ' + b.terminal_bench.toFixed(1));
+  if (b.intelligence > 0) parts.push('Intelligence: ' + b.intelligence.toFixed(1));
+  if (b.by_effort) {
+    const effs = EFFORT_LEVELS.filter(l => b.by_effort[l] > 0).map(l => l + '=' + b.by_effort[l].toFixed(1));
+    if (effs.length > 0) parts.push('By effort: ' + effs.join(', '));
+  }
   return parts.join(' · ');
 }
 
-function renderAABadge(modelID) {
-  const b = benchmarkFor(modelID);
-  if (!b) return '';
-  const val = b.coding_agent > 0 ? 'AA ' + b.coding_agent.toFixed(1) : (b.intelligence > 0 ? 'AA Intel ' + b.intelligence.toFixed(1) : '');
-  if (!val) return '';
-  return ' <span class="badge" title="' + esc(formatAATooltip(b)) + '">' + esc(val) + '</span>';
+function renderQualityCell(model, effort) {
+  const q = effectiveQuality(model, effort);
+  const width = Math.max(0, Math.min(100, q.rating));
+  if (q.source === 'unscored') {
+    return '<div class="speed-cell">' +
+      '<div class="speed-head"><span class="mono">50.0</span> <span class="subtle small">neutral</span></div>' +
+      '<span class="meter"><span class="meter-fill" style="width:' + width + '%"></span></span>' +
+      '<div class="model-meta">no AA score</div>' +
+    '</div>';
+  }
+  const b = q.bench;
+  const tag = q.effortUsed ? 'AA Code (' + q.effortUsed + ')' : (q.source === 'coding' ? 'AA Code' : 'AA Intel');
+  const breakdown = [];
+  if (b.frontier_code > 0) breakdown.push('FC2 ' + b.frontier_code.toFixed(1));
+  if (b.terminal_bench > 0) breakdown.push('TB4.1 ' + b.terminal_bench.toFixed(1));
+  if (b.intelligence > 0) breakdown.push('Intel ' + b.intelligence.toFixed(1));
+  let effortLine = '';
+  if (b.by_effort) {
+    const effs = EFFORT_LEVELS.filter(l => b.by_effort[l] > 0).map(l => (l === q.effortUsed ? '<strong>' + l + ' ' + b.by_effort[l].toFixed(1) + '</strong>' : l + ' ' + b.by_effort[l].toFixed(1)));
+    if (effs.length > 1) effortLine = '<div class="model-meta">' + effs.join(' · ') + '</div>';
+  }
+  return '<div class="speed-cell" title="' + esc(formatAATooltip(b)) + '">' +
+    '<div class="speed-head"><span class="mono">' + q.rating.toFixed(1) + '</span> <span class="subtle small">' + esc(tag) + '</span></div>' +
+    '<span class="meter"><span class="meter-fill" style="width:' + width + '%"></span></span>' +
+    (breakdown.length > 0 ? '<div class="model-meta">' + esc(breakdown.join(' · ')) + '</div>' : '') +
+    effortLine +
+  '</div>';
 }
 
 // Speed 0 is automatic: use the measured per-model rating, or neutral 50 before any samples.
@@ -1527,11 +1598,14 @@ function groupSummary(scores) {
 
 function refreshGroupScores(gi) {
   const g = draft.groups[gi];
+  const effort = previewEffort();
   const scores = draftModelScores(g);
   const summary = document.querySelector('[data-group-summary="' + gi + '"]');
   if (summary !== null) summary.innerHTML = groupSummary(scores);
   scores.forEach((e, j) => {
     const model = g.models[j];
+    const qCell = document.querySelector('[data-quality-cell="' + gi + '.' + j + '"]');
+    if (qCell !== null) qCell.innerHTML = renderQualityCell(model, effort);
     document.querySelector('[data-score-cell="' + gi + '.' + j + '"]').innerHTML = renderScoreCell(e);
     document.querySelector('[data-share-cell="' + gi + '.' + j + '"]').innerHTML = renderShareCell(e);
     document.querySelector('[data-speed-cell="' + gi + '.' + j + '"]').innerHTML = renderSpeedCell(model);
@@ -1546,17 +1620,15 @@ function renderGroups() {
     root.innerHTML = '<div class="empty">No smart groups configured. Add one to expose a virtual model that automatically routes around safeguard refusals across models.</div>';
     return;
   }
+  const effort = previewEffort();
   root.innerHTML = draft.groups.map((g, i) => {
     const scores = draftModelScores(g);
     const rows = g.models.map((m, j) => {
-      const aa = renderAABadge(m.id);
       return '<tr class="' + (m.disabled ? 'disabled' : '') + '">' +
         '<td class="col-model"><label class="field"><span class="cfg-key">Model ID</span>' +
           '<input class="input mono" list="modelList" value="' + esc(m.id) + '" data-group="' + i + '" data-model="' + j + '" data-mfield="id"' + groupFieldAttr(i, 'models.' + j + '.id') + '></label>' +
-          (aa ? '<div class="model-meta">' + aa.trim() + '</div>' : '') +
         '</td>' +
-        '<td class="col-quality"><label class="field"><span class="cfg-key">Quality</span>' +
-          '<input class="input mono" type="number" min="0" max="100" step="any" value="' + esc(m.quality) + '" data-group="' + i + '" data-model="' + j + '" data-mfield="quality"' + groupFieldAttr(i, 'models.' + j + '.quality') + '></label></td>' +
+        '<td class="col-quality" data-quality-cell="' + i + '.' + j + '">' + renderQualityCell(m, effort) + '</td>' +
         '<td class="col-speed num" data-speed-cell="' + i + '.' + j + '">' + renderSpeedCell(m) + '</td>' +
         '<td class="col-score num" data-score-cell="' + i + '.' + j + '">' + renderScoreCell(scores[j]) + '</td>' +
         '<td class="col-share num" data-share-cell="' + i + '.' + j + '">' + renderShareCell(scores[j]) + '</td>' +
@@ -1581,7 +1653,7 @@ function renderGroups() {
       '</div>' +
       '<div class="hint" style="margin-top:6px" data-group-hint="' + i + '">' + esc(MODE_HINTS[g.mode]) + ' Models in the pool are within 3 points of the best score and share new conversations by the percentages shown (softmax, temperature 1). Percentages assume every model is eligible; refused or unavailable models drop out and the pool is recalculated. Credential balancing is separate: account weight, quota bottleneck, and load.' + '</div>' +
       '<div class="group-summary" data-group-summary="' + i + '">' + groupSummary(scores) + '</div>' +
-      '<div class="table-wrap group-models"><table><thead><tr><th class="col-model">Model</th><th class="col-quality">Quality</th><th class="col-speed num">Speed</th><th class="col-score num">Score</th><th class="col-share num">Selection share</th><th class="col-actions">Actions</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '<div class="table-wrap group-models"><table><thead><tr><th class="col-model">Model</th><th class="col-quality">Quality (AA)</th><th class="col-speed num">Speed</th><th class="col-score num">Score</th><th class="col-share num">Selection share</th><th class="col-actions">Actions</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
       '<div class="add-row">' +
         '<input class="input grow mono" list="modelList" placeholder="Add model (pick or type)" value="' + esc(g.pending) + '" data-group="' + i + '" data-gfield="pending"' + groupFieldAttr(i, 'add') + '>' +
         '<button class="btn sm" data-action="model-add" data-group="' + i + '">Add model</button>' +
@@ -1594,10 +1666,7 @@ function addPendingModel(gi) {
   const g = draft.groups[gi];
   const m = g.pending.trim();
   if (m === '') return;
-  const b = benchmarkFor(m);
-  const autoQ = b && b.coding_agent > 0 ? String(Math.round(b.coding_agent)) : (b && b.intelligence > 0 ? String(Math.round(b.intelligence)) : '50');
-
-  g.models.push({ id: m, quality: autoQ, disabled: false });
+  g.models.push({ id: m, disabled: false });
   g.pending = '';
   setDirty(true);
   renderGroups();
@@ -2215,18 +2284,6 @@ function clearError() {
   document.getElementById('statusDot').classList.remove('err');
 }
 
-function syncGroupQualitiesFromAA() {
-  for (const g of draft.groups) {
-    for (const m of g.models) {
-      const b = benchmarkFor(m.id);
-      if (!b) continue;
-      m.quality = String(b.coding_agent > 0 ? b.coding_agent : b.intelligence);
-    }
-  }
-  setDirty(true);
-  renderGroups();
-}
-
 async function refreshBenchmarks() {
   const btn = document.getElementById('refreshAABtn');
   if (btn) btn.disabled = true;
@@ -2240,7 +2297,6 @@ async function refreshBenchmarks() {
     const result = JSON.parse(await resp.text());
     await refresh();
     if (!result.ok) showError('Failed to refresh AA scores', result.error || '');
-    else syncGroupQualitiesFromAA();
   } catch (err) {
     showError('Network error refreshing AA scores', String(err));
   } finally {

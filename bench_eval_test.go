@@ -524,14 +524,11 @@ func BenchmarkNormalizeClaudeStream200Deltas(b *testing.B) {
 func BenchmarkForwardStreamChunkHooks(b *testing.B) {
 	deltaChunk := []byte("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello world token \"}}\n\n")
 	seenIDs := make(map[string]bool)
-	toolIDs := make(map[string]bool)
 	b.ReportAllocs()
 	b.SetBytes(int64(len(deltaChunk) * 200))
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		for j := 0; j < 200; j++ {
-			_ = outputTokensFromChunk(deltaChunk)
-			collectToolUseIDsFromChunk(deltaChunk, toolIDs)
 			observeConversationUsage("", "", deltaChunk)
 			_ = processStreamSafeguardChunk(deltaChunk, seenIDs, true)
 		}

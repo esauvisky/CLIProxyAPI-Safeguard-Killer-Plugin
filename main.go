@@ -90,6 +90,7 @@ const (
 	methodRequestAfter       = "request.intercept_after"
 	methodStreamIntercept    = "response.intercept_stream_chunk"
 	methodRequestComplete    = "request.complete"
+	methodUsageHandle        = "usage.handle"
 )
 
 type envelope struct {
@@ -214,6 +215,11 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 		return handleStreamIntercept(request)
 	case methodRequestComplete:
 		return handleStreamCompletion(request)
+	case methodUsageHandle:
+		if errUsage := handleUsage(request); errUsage != nil {
+			return nil, errUsage
+		}
+		return okEnvelope(struct{}{})
 	case methodManagementRegister:
 		return okEnvelope(managementRegistrationPayload())
 	case methodManagementHandle:

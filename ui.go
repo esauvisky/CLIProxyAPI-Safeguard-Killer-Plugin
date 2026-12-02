@@ -1455,14 +1455,6 @@ function effectiveQuality(m, effort) {
   return { rating: b.intelligence, source: 'intel', bench: b, effortUsed: pinned, estimated: false };
 }
 
-function reliabilityPenalty(m) {
-  const stats = measuredSpeed(m.id);
-  if (!stats || !(stats.attempts > 0)) return 0;
-  const fails = (stats.refusals || 0) + 0.5 * (stats.filter_refusals || 0) + (stats.empty_responses || 0) + (stats.loop_turns || 0);
-  const rate = fails / stats.attempts;
-  return Math.round(20 * Math.min(1, Math.max(0, rate / 0.3)));
-}
-
 function draftModelScores(g) {
   const effort = previewEffort();
   const out = g.models.map(m => {
@@ -1470,13 +1462,9 @@ function draftModelScores(g) {
     const sp = effectiveSpeed(m).rating;
     if (m.disabled) return { valid: true, disabled: true, qInfo: qInfo };
     if (!GROUP_MODES.includes(g.mode)) return { valid: false, qInfo: qInfo };
-    const relPen = reliabilityPenalty(m);
-    const adjQ = Math.max(0, qInfo.rating - relPen);
     const penalty = g.mode === 'quality' ? latencyPenalty(m) : 0;
-    const score = g.mode === 'quality' ? Math.max(0, adjQ - penalty) : (2 * sp + adjQ) / 3;
-    const stats = measuredSpeed(m.id);
-    const rel = stats && stats.attempts > 0 ? stats.reliability : 100;
-    return { valid: true, disabled: false, qInfo: qInfo, score: score, reliability: rel, relPenalty: relPen, latencyPenalty: penalty, probability: 0, gap: 0, isTop: false };
+    const score = g.mode === 'quality' ? Math.max(0, qInfo.rating - penalty) : (2 * sp + qInfo.rating) / 3;
+    return { valid: true, disabled: false, qInfo: qInfo, score: score, latencyPenalty: penalty, probability: 0, gap: 0, isTop: false };
   });
   let best = -Infinity;
   for (const e of out) if (e.valid && !e.disabled && e.score > best) best = e.score;
@@ -1553,10 +1541,7 @@ function renderSpeedCell(model) {
   const stats = speed.stats;
   const tps = Math.round(stats.tokens_per_second) + ' tok/s';
   const ttft = stats.first_token_sec > 0 ? ' · ' + stats.first_token_sec.toFixed(1) + 's TTFT' : '';
-  const relDetail = (stats.attempts > 0 && stats.reliability < 100)
-    ? stats.refusals + ' ref, ' + (stats.filter_refusals || 0) + ' filt, ' + stats.empty_responses + ' empty, ' + stats.loop_turns + ' loop / ' + stats.attempts
-    : stats.samples + ' sample' + (stats.samples === 1 ? '' : 's');
-  return '<div title="' + esc(relDetail) + '">' +
+  return '<div title="' + esc(stats.samples + ' sample' + (stats.samples === 1 ? '' : 's')) + '">' +
     '<div class="metric-val mono">' + speed.rating + '</div>' +
     '<div class="metric-sub">' + esc(tps + ttft) + '</div>' +
   '</div>';
@@ -1566,11 +1551,10 @@ function renderScoreCell(e) {
   if (!e.valid) return '<span class="subtle">-</span>';
   if (e.disabled) return '<span class="badge">disabled</span>';
   const notes = [];
-  if (e.relPenalty > 0) notes.push('−' + e.relPenalty + ' rel');
   if (e.latencyPenalty > 0) notes.push('−' + e.latencyPenalty + ' ttft');
   if (e.gap >= 0.1) notes.push('−' + e.gap.toFixed(1));
   return '<div class="metric-val mono">' + e.score.toFixed(1) + '</div>' +
-    (notes.length > 0 ? '<div class="metric-sub' + (e.relPenalty > 0 || e.latencyPenalty > 0 ? ' warn' : '') + '">' + esc(notes.join(' · ')) + '</div>' : '<div class="metric-sub">leader</div>');
+    (notes.length > 0 ? '<div class="metric-sub' + (e.latencyPenalty > 0 ? ' warn' : '') + '">' + esc(notes.join(' · ')) + '</div>' : '<div class="metric-sub">leader</div>');
 }
 
 function renderShareCell(e) {

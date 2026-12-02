@@ -177,10 +177,9 @@ const (
 )
 
 type modelScore struct {
-	Model       string  `json:"model"`
-	Quality     float64 `json:"quality"`
-	Speed       float64 `json:"speed,omitempty"`
-	Reliability float64 `json:"reliability,omitempty"`
+	Model   string  `json:"model"`
+	Quality float64 `json:"quality"`
+	Speed   float64 `json:"speed,omitempty"`
 	// LatencyPenalty is the quality-mode deduction for measured first-token latency.
 	LatencyPenalty float64 `json:"latency_penalty,omitempty"`
 	Score          float64 `json:"score"`
@@ -194,8 +193,7 @@ func scoreModels(group modelGroup, effort string) []modelScore {
 		if model.Disabled {
 			continue
 		}
-		baseQuality := benchmarkQualityForModel(model.ID, effort)
-		quality := qualityRatingWithReliability(model.ID, baseQuality)
+		quality := benchmarkQualityForModel(model.ID, effort)
 		speed := 0.0
 		latencyPenalty := 0.0
 		var score float64
@@ -209,17 +207,9 @@ func scoreModels(group modelGroup, effort string) []modelScore {
 		default:
 			panic(fmt.Errorf("group %s has invalid mode %q", group.ID, group.Mode))
 		}
-		scores = append(scores, modelScore{Model: model.ID, Quality: baseQuality, Speed: speed, Reliability: reliabilityRating(measuredStats(model.ID)), LatencyPenalty: latencyPenalty, Score: score})
+		scores = append(scores, modelScore{Model: model.ID, Quality: quality, Speed: speed, LatencyPenalty: latencyPenalty, Score: score})
 	}
 	return scores
-}
-
-// measuredStats returns the reliability counters for model, or nil when nothing was recorded.
-func measuredStats(model string) *modelSpeedStats {
-	speedMu.RLock()
-	stats := speedStats[model]
-	speedMu.RUnlock()
-	return stats
 }
 
 // Selection only happens at conversation boundaries or when the pinned model is unusable.

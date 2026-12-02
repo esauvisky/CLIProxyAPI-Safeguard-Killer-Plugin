@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"reflect"
 	"strings"
@@ -1432,30 +1431,8 @@ func TestSpeedModeScoresMeasuredSpeed(t *testing.T) {
 	}
 }
 
-func TestReliabilityPenaltyAndCacheWarmth(t *testing.T) {
-	const clean = "reliability-clean"
-	const noisy = "reliability-noisy"
-	seedTestBenchmarks(t, map[string]float64{noisy: 80, clean: 80, "a": 80, "b": 82})
-	speedMu.Lock()
-	speedStats[clean] = &modelSpeedStats{Samples: 1, TokensPerSecond: 100, Attempts: 10}
-	speedStats[noisy] = &modelSpeedStats{Samples: 1, TokensPerSecond: 100, Attempts: 10, Refusals: 6}
-	speedMu.Unlock()
-	t.Cleanup(func() {
-		speedMu.Lock()
-		delete(speedStats, clean)
-		delete(speedStats, noisy)
-		speedMu.Unlock()
-	})
-
-	models := []groupModel{{ID: noisy}, {ID: clean}}
-	scores := scoreModels(modelGroup{ID: "g", Mode: groupModeQuality, Models: models}, "")
-	if scores[0].Score != 60 || scores[1].Score != 80 {
-		t.Fatalf("reliability scores = %+v, want noisy 60 and clean 80", scores)
-	}
-	if scores[0].Reliability != 40 || scores[1].Reliability != 100 {
-		t.Fatalf("reliability ratings = %+v, want 50 and 100", scores)
-	}
-
+func TestCacheWarmthKeepsPinnedModel(t *testing.T) {
+	seedTestBenchmarks(t, map[string]float64{"a": 80, "b": 82})
 	// Cache-warmth bonus: a pinned model at equal score survives selection when its prefix cache is live.
 	resetHostState(t)
 	cfg := defaultPluginConfig()
@@ -1475,7 +1452,7 @@ func TestReliabilityPenaltyAndCacheWarmth(t *testing.T) {
 	}
 }
 
-func TestToolUseCountAndLoopTurn(t *testing.T) {
+func TestToolUseCount(t *testing.T) {
 	claudeBody := []byte(`{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}},{"type":"tool_use","id":"t2","name":"Read","input":{}}],"stop_reason":"tool_use"}`)
 	if got := toolUseCountInResponse(claudeBody); got != 2 {
 		t.Fatalf("claude tool count = %d, want 2", got)
@@ -1483,24 +1460,6 @@ func TestToolUseCountAndLoopTurn(t *testing.T) {
 	openaiBody := []byte(`{"choices":[{"message":{"content":[],"tool_calls":[{"id":"c1"},{"id":"c2"},{"id":"c3"}]}}]}`)
 	if got := toolUseCountInResponse(openaiBody); got != 3 {
 		t.Fatalf("openai tool count = %d, want 3", got)
-	}
-	const model = "loop-count-model"
-	t.Cleanup(func() {
-		speedMu.Lock()
-		delete(speedStats, model)
-		speedMu.Unlock()
-	})
-	loopBody := []byte(`{"content":[`)
-	for i := 0; i < loopLoopToolThreshold; i++ {
-		loopBody = append(loopBody, []byte(`{"type":"tool_use","id":"t`+fmt.Sprintf("%d", i)+`"},`)...)
-	}
-	loopBody = append(loopBody, []byte(`{"type":"text","text":"done"}],"stop_reason":"tool_use"}`)...)
-	recordModelServedTurn(model, toolUseCountInResponse(loopBody))
-	speedMu.RLock()
-	stats := speedStats[model]
-	speedMu.RUnlock()
-	if stats.Attempts != 1 || stats.LoopTurns != 1 || reliabilityRating(stats) != 0 {
-		t.Fatalf("loop stats = %+v, want 1 attempt and 1 loop turn", stats)
 	}
 }
 
@@ -1559,6 +1518,53 @@ func TestMeasuredSpeedLearnsEWMA(t *testing.T) {
 	recordModelSpeedSample(model, 0, start, start, start.Add(time.Second))
 	if measuredModelSpeed(model) != speedRating(62.5) {
 		t.Fatal("a response without output tokens must not change the rating")
+	}
+}
+
+func TestHandleUsageRecordsDirectAndMemberModels(t *testing.T) {
+	const direct = "usage-direct-model"
+	const unmeasured = "usage-no-ttft-model"
+	const failed = "usage-failed-model"
+	cfg := defaultPluginConfig()
+	cfg.Groups = []modelGroup{{ID: "usage-group", Name: "G", Mode: groupModeSpeed, Models: []groupModel{{ID: direct}}}}
+	activeConfig.Store(cfg)
+	t.Cleanup(func() {
+		activeConfig.Store(defaultPluginConfig())
+		speedMu.Lock()
+		for _, m := range []string{direct, unmeasured, failed, "usage-group"} {
+			delete(speedStats, m)
+		}
+		speedMu.Unlock()
+	})
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	send := func(alias string, failed bool, ttft, latency time.Duration, tokens int) {
+		t.Helper()
+		raw, errMarshal := json.Marshal(map[string]any{
+			"Alias": alias, "Generate": true, "Failed": failed, "RequestedAt": start,
+			"Latency": latency, "TTFT": ttft, "Detail": map[string]any{"OutputTokens": tokens},
+		})
+		if errMarshal != nil {
+			t.Fatal(errMarshal)
+		}
+		if errUsage := handleUsage(raw); errUsage != nil {
+			t.Fatal(errUsage)
+		}
+	}
+	send(direct, false, time.Second, 2*time.Second, 100)
+	send("usage-group", false, time.Second, 2*time.Second, 100)
+	send(failed, true, time.Second, 2*time.Second, 100)
+	send(unmeasured, false, 0, 2*time.Second, 100)
+
+	speedMu.RLock()
+	defer speedMu.RUnlock()
+	if stats := speedStats[direct]; stats == nil || stats.Samples != 1 || stats.TokensPerSecond != 50 || stats.FirstTokenSec != 1 {
+		t.Fatalf("direct stats = %+v, want 1 sample at 50 tok/s and 1s to first token", stats)
+	}
+	if stats := speedStats[unmeasured]; stats == nil || stats.Samples != 1 || stats.FirstTokenSec != 0 {
+		t.Fatalf("no-TTFT stats = %+v, want 1 sample without first-token latency", stats)
+	}
+	if speedStats["usage-group"] != nil || speedStats[failed] != nil {
+		t.Fatal("group executor records and failed records must not produce samples")
 	}
 }
 
@@ -1714,28 +1720,6 @@ func TestTotalTokensAndAdvisorNoticesStripped(t *testing.T) {
 	in2 := reminderOpen + "\nThe advisor tool is no longer available; disregard the earlier advisor instructions." + "\n" + reminderClose
 	if out2 := stripHarnessNoise(in2, cfg.Features); strings.Contains(out2, "advisor tool") {
 		t.Fatalf("advisor notice survived: %q", out2)
-	}
-}
-
-func TestReliabilityDecayRecoversRefusingModel(t *testing.T) {
-	const model = "decay-model"
-	speedMu.Lock()
-	speedStats[model] = &modelSpeedStats{Attempts: 10, Refusals: 6}
-	speedMu.Unlock()
-	t.Cleanup(func() {
-		speedMu.Lock()
-		delete(speedStats, model)
-		speedMu.Unlock()
-	})
-	before := reliabilityRating(speedStats[model])
-	for i := 0; i < 10; i++ {
-		recordModelAttempt(model)
-	}
-	speedMu.RLock()
-	stats := speedStats[model]
-	speedMu.RUnlock()
-	if stats.Refusals >= 6 || reliabilityRating(stats) <= before {
-		t.Fatalf("decay stats = %+v rating %v (before %v)", stats, reliabilityRating(stats), before)
 	}
 }
 

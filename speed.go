@@ -20,7 +20,7 @@ const (
 	speedFastTokensPerSec = 500.0
 	// Models without samples start neutral, so a new speed group still ranks by quality.
 	speedUnmeasuredRating = 50.0
-	// Each completed response moves the per-model EWMA by a quarter of the new sample.
+	// Each completed upstream response moves the per-model EWMA by a quarter of the new sample.
 	speedSampleWeight = 0.25
 	// First-token latency above 3s starts penalizing speed rating, up to 20 points at 23s+.
 	speedFastFirstTokenSec  = 3.0
@@ -32,53 +32,21 @@ const (
 	qualityLatencyFreeSec    = 10.0
 	qualityLatencyFullSec    = 70.0
 	qualityLatencyMaxPenalty = 10.0
-	// Reliability penalties subtract up to reliabilityMaxPenalty quality points from a model whose
-	// refusal, empty-response, or loop rate reaches reliabilityFullPenaltyRate. A refusal counts
-	// fully; a filter or cyber refusal counts half, because it names the prompt rather than the model.
-	reliabilityMaxPenalty      = 20.0
-	reliabilityFullPenaltyRate = 0.3
-	// Every served attempt shrinks the failure counts, so a model that stopped refusing recovers
-	// its score instead of carrying one refusal for the life of the stats.
-	reliabilityDecayPerAttempt = 0.05
-	reliabilityFilterWeight    = 0.5
-	// A served turn emitting this many tool calls is counted as a loop turn: the real sessions that
-	// stalled ran 25+ calls per turn on flash models repeating searches.
-	loopLoopToolThreshold = 25
 )
 
-// modelSpeedStats carries throughput and empirical reliability learned from completed responses.
-// Reliability events (refusals, empty responses, loop turns) are counted against Attempts so each
-// rate is a fraction of the requests the model actually answered or was asked to answer.
+// modelSpeedStats carries throughput learned from completed upstream responses.
 type modelSpeedStats struct {
 	Samples         int       `json:"samples,omitempty"`
 	TokensPerSecond float64   `json:"tokens_per_second,omitempty"`
 	FirstTokenSec   float64   `json:"first_token_sec,omitempty"`
-	Attempts        int       `json:"attempts,omitempty"`
-	Refusals        int       `json:"refusals,omitempty"`
-	FilterRefusals  int       `json:"filter_refusals,omitempty"`
-	EmptyResponses  int       `json:"empty_responses,omitempty"`
-	LoopTurns       int       `json:"loop_turns,omitempty"`
 	LastMeasured    time.Time `json:"last_measured,omitempty"`
-}
-
-// failureCount sums the reliability failures as weighted fractions: a filter or cyber refusal is
-// the prompt's fault as much as the model's, so it counts half.
-func (stats *modelSpeedStats) failureCount() float64 {
-	return float64(stats.Refusals) + reliabilityFilterWeight*float64(stats.FilterRefusals) +
-		float64(stats.EmptyResponses) + float64(stats.LoopTurns)
 }
 
 type modelSpeedSnapshot struct {
 	Samples         int       `json:"samples"`
 	TokensPerSecond float64   `json:"tokens_per_second,omitempty"`
 	FirstTokenSec   float64   `json:"first_token_sec,omitempty"`
-	Attempts        int       `json:"attempts,omitempty"`
-	Refusals        int       `json:"refusals,omitempty"`
-	FilterRefusals  int       `json:"filter_refusals,omitempty"`
-	EmptyResponses  int       `json:"empty_responses,omitempty"`
-	LoopTurns       int       `json:"loop_turns,omitempty"`
 	Rating          float64   `json:"rating"`
-	Reliability     float64   `json:"reliability"`
 	LastMeasured    time.Time `json:"last_measured,omitempty"`
 }
 
@@ -133,123 +101,9 @@ func firstTokenLatencyPenalty(model string) float64 {
 	return math.Round(qualityLatencyMaxPenalty * math.Min(1, frac))
 }
 
-// reliabilityRating returns the fraction of attempts that succeeded without a refusal, empty
-// response, or loop turn, mapped to a 0-100 rating. A model with no attempts yet is neutral (100).
-func reliabilityRating(stats *modelSpeedStats) float64 {
-	if stats == nil || stats.Attempts == 0 {
-		return 100
-	}
-	successRate := 1 - stats.failureCount()/float64(stats.Attempts)
-	return math.Round(100 * math.Max(0, math.Min(1, successRate)))
-}
-
-// reliabilityPenalty subtracts up to reliabilityMaxPenalty quality points proportional to the
-// model's failure rate, so a model that refuses or loops often no longer ties a clean model at the
-// same Artificial Analysis quality.
-func reliabilityPenalty(stats *modelSpeedStats) float64 {
-	if stats == nil || stats.Attempts == 0 {
-		return 0
-	}
-	rate := stats.failureCount() / float64(stats.Attempts)
-	return math.Round(reliabilityMaxPenalty * math.Min(1, math.Max(0, rate/reliabilityFullPenaltyRate)))
-}
-
-// qualityRatingWithReliability applies the reliability penalty to a configured quality rating.
-func qualityRatingWithReliability(model string, quality float64) float64 {
-	speedMu.RLock()
-	stats := speedStats[model]
-	speedMu.RUnlock()
-	return math.Max(0, quality-reliabilityPenalty(stats))
-}
-
-// recordModelReliabilityEvent counts one failure class against the model's attempt total.
-func recordModelReliabilityEvent(model, kind string) {
-	model = strings.TrimSpace(model)
-	if model == "" {
-		return
-	}
-	speedMu.Lock()
-	stats := speedStats[model]
-	if stats == nil {
-		stats = &modelSpeedStats{}
-		speedStats[model] = stats
-	}
-	stats.Attempts++
-	switch kind {
-	case "refusal":
-		stats.Refusals++
-	case "filter":
-		stats.FilterRefusals++
-	case "empty":
-		stats.EmptyResponses++
-	case "loop":
-		stats.LoopTurns++
-	}
-	speedMu.Unlock()
-	savePersistedSessions()
-}
-
-// recordModelReliabilityFailure classifies an attempt error into a reliability event: refusals and
-// empty responses count against quality, while quota, capability, and transient errors do not.
-func recordModelReliabilityFailure(model string, errDetail string) {
-	summary := summarizeAttemptReason(errDetail)
-	switch {
-	case summary == "empty response":
-		recordModelReliabilityEvent(model, "empty")
-	case summary == "refusal: filter" || summary == "refusal: cyber":
-		recordModelReliabilityEvent(model, "filter")
-	case summary == "refusal" || strings.HasPrefix(summary, "refusal:"):
-		recordModelReliabilityEvent(model, "refusal")
-	}
-}
-
-// recordModelAttempt counts one completed attempt with no failure class against the model's total.
-func recordModelAttempt(model string) {
-	model = strings.TrimSpace(model)
-	if model == "" {
-		return
-	}
-	speedMu.Lock()
-	stats := speedStats[model]
-	if stats == nil {
-		stats = &modelSpeedStats{}
-		speedStats[model] = stats
-	}
-	stats.Attempts++
-	decayReliability(stats)
-	speedMu.Unlock()
-	savePersistedSessions()
-}
-
-// decayReliability shrinks failure counts toward zero on every served attempt. Counts floor, so a
-// refusal decays within a few served turns instead of rounding back to its old value.
-func decayReliability(stats *modelSpeedStats) {
-	stats.Refusals = decayCount(stats.Refusals)
-	stats.FilterRefusals = decayCount(stats.FilterRefusals)
-	stats.EmptyResponses = decayCount(stats.EmptyResponses)
-	stats.LoopTurns = decayCount(stats.LoopTurns)
-}
-
-func decayCount(n int) int {
-	if n == 0 {
-		return 0
-	}
-	return int(math.Floor(float64(n) * (1 - reliabilityDecayPerAttempt)))
-}
-
-// recordModelServedTurn counts a served turn: an attempt plus a loop class when the turn emitted
-// loopLoopToolThreshold or more tool calls, matching the runaway loops found across real sessions.
-func recordModelServedTurn(model string, toolCount int) {
-	if toolCount >= loopLoopToolThreshold {
-		recordModelReliabilityEvent(model, "loop")
-		return
-	}
-	recordModelAttempt(model)
-}
-
 // toolUseCountInResponse counts structured tool_use blocks in a completed response body. It walks
 // Claude, OpenAI, and Gemini envelope shapes; only structured tool blocks count, so a text reply
-// mentioning tools does not inflate the loop tally.
+// mentioning tools does not inflate the count.
 func toolUseCountInResponse(body []byte) int {
 	var msg struct {
 		Content json.RawMessage `json:"content"`
@@ -311,31 +165,23 @@ func speedStatsSnapshot() map[string]modelSpeedSnapshot {
 			Samples:         stats.Samples,
 			TokensPerSecond: stats.TokensPerSecond,
 			FirstTokenSec:   stats.FirstTokenSec,
-			Attempts:        stats.Attempts,
-			Refusals:        stats.Refusals,
-			FilterRefusals:  stats.FilterRefusals,
-			EmptyResponses:  stats.EmptyResponses,
-			LoopTurns:       stats.LoopTurns,
 			Rating:          speedRatingWithTTFT(stats.TokensPerSecond, stats.FirstTokenSec),
-			Reliability:     reliabilityRating(stats),
 			LastMeasured:    stats.LastMeasured,
 		}
 	}
 	return out
 }
 
-// recordModelSpeedSample learns throughput from one completed response. Failed or client-aborted
-// streams never reach this call, and responses without reported output tokens contribute no sample.
+// recordModelSpeedSample learns throughput from one completed response. Responses without reported
+// output tokens contribute no sample. A zero firstToken means the first token was not measured, and
+// leaves the first-token average unchanged.
 func recordModelSpeedSample(model string, outputTokens int, started, firstToken, finished time.Time) {
 	model = strings.TrimSpace(model)
 	duration := finished.Sub(started).Seconds()
 	if model == "" || outputTokens <= 0 || duration <= 0 || math.IsNaN(duration) || math.IsInf(duration, 0) {
 		return
 	}
-	firstSec := firstToken.Sub(started).Seconds()
-	if firstToken.IsZero() || firstSec < 0 {
-		firstSec = 0
-	}
+	firstSec := max(0, firstToken.Sub(started).Seconds())
 	speedMu.Lock()
 	stats := speedStats[model]
 	if stats == nil {
@@ -345,10 +191,15 @@ func recordModelSpeedSample(model string, outputTokens int, started, firstToken,
 	tokensPerSecond := float64(outputTokens) / duration
 	if stats.Samples == 0 {
 		stats.TokensPerSecond = tokensPerSecond
-		stats.FirstTokenSec = firstSec
 	} else {
 		stats.TokensPerSecond += speedSampleWeight * (tokensPerSecond - stats.TokensPerSecond)
-		stats.FirstTokenSec += speedSampleWeight * (firstSec - stats.FirstTokenSec)
+	}
+	if !firstToken.IsZero() {
+		if stats.FirstTokenSec == 0 {
+			stats.FirstTokenSec = firstSec
+		} else {
+			stats.FirstTokenSec += speedSampleWeight * (firstSec - stats.FirstTokenSec)
+		}
 	}
 	stats.Samples++
 	stats.LastMeasured = finished
@@ -356,14 +207,42 @@ func recordModelSpeedSample(model string, outputTokens int, started, firstToken,
 	savePersistedSessions()
 }
 
-// recordModelSpeedResponse measures a completed non-streaming response. There is no earlier output
-// event, so first-token latency equals the full response latency.
-func recordModelSpeedResponse(model string, body []byte, started, finished time.Time) {
-	outputTokens := outputTokensFromChunk(body)
-	if outputTokens == 0 {
-		return
+// usageRecord is the part of the host's usage.handle record that speed sampling reads. The host
+// sends one record per upstream execution: direct requests, group attempts made through
+// host.model.execute, and speed probes alike.
+type usageRecord struct {
+	// Alias is the model ID the caller requested, which is the ID group members and the UI use.
+	Alias       string
+	Generate    bool
+	Failed      bool
+	RequestedAt time.Time
+	Latency     time.Duration
+	TTFT        time.Duration
+	Detail      struct {
+		OutputTokens int64
 	}
-	recordModelSpeedSample(model, outputTokens, started, finished, finished)
+}
+
+// handleUsage learns speed from every completed upstream execution. The group executor's own record
+// carries the group ID as its alias and is skipped: the member attempt behind it has its own record.
+func handleUsage(raw []byte) error {
+	var rec usageRecord
+	if errUnmarshal := json.Unmarshal(raw, &rec); errUnmarshal != nil {
+		return fmt.Errorf("decode usage record: %w", errUnmarshal)
+	}
+	if rec.Failed || !rec.Generate {
+		return nil
+	}
+	if _, isGroup := currentConfig().group(rec.Alias); isGroup {
+		return nil
+	}
+	// TTFT is zero for executors that do not track the first response byte (Codex websockets).
+	var firstToken time.Time
+	if rec.TTFT > 0 {
+		firstToken = rec.RequestedAt.Add(rec.TTFT)
+	}
+	recordModelSpeedSample(rec.Alias, int(rec.Detail.OutputTokens), rec.RequestedAt, firstToken, rec.RequestedAt.Add(rec.Latency))
+	return nil
 }
 
 // outputTokensFromChunk finds the largest output-token count in a response body or SSE chunk. Stream
@@ -560,8 +439,9 @@ func runSpeedRefresh(models []string) {
 	speedRefresh.Unlock()
 }
 
-// probeModelSpeed asks for a small fixed answer and measures the completed response. The request is
-// non-streaming so the same code path works for every provider supported by the host.
+// probeModelSpeed asks for a small fixed answer. The host's usage record for the upstream call feeds
+// the speed sample through handleUsage. The request is non-streaming so the same code path works for
+// every provider supported by the host.
 func probeModelSpeed(model string) error {
 	body, errMarshal := json.Marshal(map[string]any{
 		"model": model,
@@ -578,7 +458,6 @@ func probeModelSpeed(model string) error {
 		raw json.RawMessage
 		err error
 	}
-	started := time.Now()
 	resultCh := make(chan result, 1)
 	go func() {
 		raw, err := hostCall(methodHostModelExecute, hostModelRequest{
@@ -607,7 +486,6 @@ func probeModelSpeed(model string) error {
 		if outputTokensFromChunk(response.Body) == 0 {
 			return fmt.Errorf("response did not report output tokens")
 		}
-		recordModelSpeedResponse(model, response.Body, started, time.Now())
 		return nil
 	}
 }

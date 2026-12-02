@@ -60,6 +60,7 @@ type registrationCapabilities struct {
 	RequestInterceptor    bool     `json:"request_interceptor"`
 	StreamInterceptor     bool     `json:"response_stream_interceptor"`
 	RequestLifecycle      bool     `json:"request_lifecycle_plugin"`
+	UsagePlugin           bool     `json:"usage_plugin"`
 }
 
 type pluginConfig struct {
@@ -344,6 +345,7 @@ func pluginRegistration() registration {
 			RequestInterceptor:    true,
 			StreamInterceptor:     true,
 			RequestLifecycle:      true,
+			UsagePlugin:           true,
 		},
 	}
 }

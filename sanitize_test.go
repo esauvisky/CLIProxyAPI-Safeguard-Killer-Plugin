@@ -541,6 +541,111 @@ func TestFlagRepeatedToolCalls(t *testing.T) {
 	}
 }
 
+func TestTrailingSystemTurnFoldsConsistentlyAcrossTurnsForPromptCache(t *testing.T) {
+	style := "Proactive output style is active."
+	cc := map[string]any{"type": "ephemeral"}
+	for _, tc := range []struct {
+		name        string
+		userContent any
+	}{
+		{"tool_result_blocks", []any{map[string]any{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}}},
+		{"plain_string_user", "continue"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turn1 := mustJSON(t, map[string]any{
+				"model": "claude-opus-5-5",
+				"messages": []any{
+					map[string]any{"role": "user", "content": tc.userContent},
+					map[string]any{"role": "system", "content": []any{map[string]any{"type": "text", "text": style, "cache_control": cc}}},
+				},
+			})
+			turn2 := mustJSON(t, map[string]any{
+				"model": "claude-opus-5-5",
+				"messages": []any{
+					map[string]any{"role": "user", "content": tc.userContent},
+					map[string]any{"role": "system", "content": style},
+					map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "id": "t2", "name": "Bash", "input": map[string]any{"command": "ls"}}}},
+					map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": "t2", "content": "done"}}},
+					map[string]any{"role": "system", "content": []any{map[string]any{"type": "text", "text": style, "cache_control": cc}}},
+				},
+			})
+
+			msgs1 := sanitizedMessages(t, sanitize(t, turn1))
+			msgs2 := sanitizedMessages(t, sanitize(t, turn2))
+			if len(msgs1) != 1 {
+				t.Fatalf("turn1 messages = %d, want 1: %v", len(msgs1), msgs1)
+			}
+			if len(msgs2) != 3 {
+				t.Fatalf("turn2 messages = %d, want 3: %v", len(msgs2), msgs2)
+			}
+			if !bytes.Contains(msgs1[0]["content"], []byte(`"cache_control"`)) {
+				t.Fatalf("turn1 folded message lost cache_control: %s", msgs1[0]["content"])
+			}
+			stripCC := func(raw json.RawMessage) []byte {
+				var blocks []map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &blocks); err != nil {
+					t.Fatal(err)
+				}
+				for _, b := range blocks {
+					delete(b, "cache_control")
+				}
+				return mustMarshal(t, blocks)
+			}
+			if !bytes.Equal(stripCC(msgs1[0]["content"]), stripCC(msgs2[0]["content"])) {
+				t.Fatalf("turn1 prefix changed on turn2:\n  turn1: %s\n  turn2: %s", msgs1[0]["content"], msgs2[0]["content"])
+			}
+			if !bytes.Contains(msgs2[2]["content"], []byte(`"cache_control"`)) {
+				t.Fatalf("turn2 trailing folded message lost cache_control: %s", msgs2[2]["content"])
+			}
+		})
+	}
+}
+
+func TestDroppingTotalTokensSystemTurnPreservesCacheControl(t *testing.T) {
+	body := mustJSON(t, map[string]any{
+		"model": "claude-fable-5-2",
+		"messages": []any{
+			map[string]any{"role": "user", "content": "start"},
+			map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "id": "t1", "name": "Read", "input": map[string]any{"file_path": "/a"}}}},
+			map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": "t1", "content": "file body"}}},
+			map[string]any{"role": "system", "content": []any{map[string]any{"type": "text", "text": "<total_tokens>14972674 tokens left</total_tokens>", "cache_control": map[string]any{"type": "ephemeral"}}}},
+		},
+	})
+	out := sanitize(t, body)
+	msgs := sanitizedMessages(t, out)
+	if len(msgs) != 3 {
+		t.Fatalf("messages = %d, want 3: %s", len(msgs), out)
+	}
+	if bytes.Contains(out, []byte("total_tokens")) {
+		t.Fatalf("total_tokens was not stripped: %s", out)
+	}
+	if !bytes.Contains(msgs[2]["content"], []byte(`"cache_control":{"type":"ephemeral"}`)) {
+		t.Fatalf("cache_control was not transferred to preceding message: %s", msgs[2]["content"])
+	}
+}
+
+func TestDroppingStrippedBlockWithoutSystemTurnsPreservesCacheControl(t *testing.T) {
+	body := mustJSON(t, map[string]any{
+		"model": "claude-fable-5-2",
+		"messages": []any{
+			map[string]any{"role": "user", "content": "start"},
+			map[string]any{"role": "assistant", "content": "working"},
+			map[string]any{"role": "user", "content": []any{
+				map[string]any{"type": "text", "text": "keep"},
+				map[string]any{"type": "text", "text": "<total_tokens>100 tokens left</total_tokens>", "cache_control": map[string]any{"type": "ephemeral"}},
+			}},
+		},
+	})
+	out := sanitize(t, body)
+	msgs := sanitizedMessages(t, out)
+	if len(msgs) != 3 {
+		t.Fatalf("messages = %d, want 3: %s", len(msgs), out)
+	}
+	if !bytes.Contains(msgs[2]["content"], []byte(`"cache_control":{"type":"ephemeral"}`)) {
+		t.Fatalf("cache_control was lost when sibling block was stripped: %s", msgs[2]["content"])
+	}
+}
+
 func mustMarshal(t *testing.T, v any) []byte {
 	t.Helper()
 	out, err := json.Marshal(v)

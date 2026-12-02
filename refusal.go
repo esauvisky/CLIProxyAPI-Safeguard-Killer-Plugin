@@ -1454,6 +1454,7 @@ func cleanMessages(rawMessages json.RawMessage, cfg pluginConfig) (json.RawMessa
 		}
 		filtered := make([]map[string]json.RawMessage, 0, len(blocks))
 		blockChanged := false
+		var droppedCC json.RawMessage
 		for _, block := range blocks {
 			cleaned, keep, mod := cleanMessageBlock(block, role, false, prefixes, cfg)
 			if mod || !keep {
@@ -1461,12 +1462,20 @@ func cleanMessages(rawMessages json.RawMessage, cfg pluginConfig) (json.RawMessa
 			}
 			if keep {
 				filtered = append(filtered, cleaned)
+			} else if cc, hasCC := block["cache_control"]; hasCC {
+				droppedCC = cc
 			}
 		}
 		if blockChanged {
 			changed = true
 			if len(filtered) == 0 {
+				if len(droppedCC) > 0 && len(kept) > 0 {
+					attachCacheControl(kept[len(kept)-1], droppedCC)
+				}
 				continue
+			}
+			if len(droppedCC) > 0 && !blocksHaveCacheControl(filtered) {
+				filtered[len(filtered)-1]["cache_control"] = droppedCC
 			}
 			msg["content"], _ = marshalNoEscape(filtered)
 		}
@@ -1631,40 +1640,31 @@ func cleanMessagesWithoutSystemTurns(rawMessages json.RawMessage, cfg pluginConf
 	if errUnmarshal := json.Unmarshal(rawMessages, &messages); errUnmarshal != nil {
 		return nil, fmt.Errorf("decode request messages: %w", errUnmarshal)
 	}
-	var out []byte
+	kept := make([]json.RawMessage, 0, len(messages))
 	changed := false
-	kept := 0
-	for i, rawMsg := range messages {
-		updated, keep, errClean := cleanRawMessage(rawMsg, cfg, prefixes)
+	for _, rawMsg := range messages {
+		updated, keep, droppedCC, errClean := cleanRawMessage(rawMsg, cfg, prefixes)
 		if errClean != nil {
 			return nil, errClean
 		}
 		if !keep || !bytes.Equal(updated, rawMsg) {
-			if !changed {
-				out = append(make([]byte, 0, len(rawMessages)), '[')
-				for j, prev := range messages[:i] {
-					if j > 0 {
-						out = append(out, ',')
-					}
-					out = append(out, prev...)
-				}
-				kept = i
-				changed = true
-			}
+			changed = true
 		}
-		if !changed || !keep {
+		if !keep {
+			if len(droppedCC) > 0 && len(kept) > 0 {
+				var prev map[string]json.RawMessage
+				if json.Unmarshal(kept[len(kept)-1], &prev) == nil && attachCacheControl(prev, droppedCC) {
+					kept[len(kept)-1], _ = marshalNoEscape(prev)
+				}
+			}
 			continue
 		}
-		if kept > 0 {
-			out = append(out, ',')
-		}
-		out = append(out, updated...)
-		kept++
+		kept = append(kept, updated)
 	}
 	if !changed {
 		return rawMessages, nil
 	}
-	return append(out, ']'), nil
+	return marshalNoEscape(kept)
 }
 
 // firstJSONByte returns the first non-whitespace byte of raw, telling a JSON string from an array
@@ -1678,40 +1678,42 @@ func firstJSONByte(raw []byte) byte {
 }
 
 // cleanRawMessage cleans one message of a history without system turns and reports whether it is
-// kept. A message whose bytes hold nothing any rule could touch is returned as is.
-func cleanRawMessage(rawMsg json.RawMessage, cfg pluginConfig, prefixes []string) (json.RawMessage, bool, error) {
+// kept, along with any cache_control orphaned when all blocks of the message are stripped. A
+// message whose bytes hold nothing any rule could touch is returned as is.
+func cleanRawMessage(rawMsg json.RawMessage, cfg pluginConfig, prefixes []string) (json.RawMessage, bool, json.RawMessage, error) {
 	if !messagesNeedCleaning(rawMsg, cfg, prefixes) {
-		return rawMsg, true, nil
+		return rawMsg, true, nil, nil
 	}
 	var msg map[string]json.RawMessage
 	if errUnmarshal := json.Unmarshal(rawMsg, &msg); errUnmarshal != nil {
-		return nil, false, fmt.Errorf("decode request message: %w", errUnmarshal)
+		return nil, false, nil, fmt.Errorf("decode request message: %w", errUnmarshal)
 	}
 	var role string
 	_ = json.Unmarshal(msg["role"], &role)
 	rawContent, ok := msg["content"]
 	if !ok {
-		return rawMsg, true, nil
+		return rawMsg, true, nil, nil
 	}
 	var text string
 	if firstJSONByte(rawContent) == '"' && json.Unmarshal(rawContent, &text) == nil {
 		updated := cleanText(text, role, false, prefixes, cfg)
 		if updated == text {
-			return rawMsg, true, nil
+			return rawMsg, true, nil, nil
 		}
 		if strings.TrimSpace(updated) == "" {
-			return nil, false, nil
+			return nil, false, nil, nil
 		}
 		msg["content"], _ = marshalNoEscape(strings.TrimSpace(updated))
 		encoded, errMarshal := marshalNoEscape(msg)
-		return encoded, true, errMarshal
+		return encoded, true, nil, errMarshal
 	}
 	var blocks []map[string]json.RawMessage
 	if json.Unmarshal(rawContent, &blocks) != nil {
-		return rawMsg, true, nil
+		return rawMsg, true, nil, nil
 	}
 	filtered := make([]map[string]json.RawMessage, 0, len(blocks))
 	blockChanged := false
+	var droppedCC json.RawMessage
 	for _, block := range blocks {
 		cleaned, keep, mod := cleanMessageBlock(block, role, false, prefixes, cfg)
 		if mod || !keep {
@@ -1719,23 +1721,29 @@ func cleanRawMessage(rawMsg json.RawMessage, cfg pluginConfig, prefixes []string
 		}
 		if keep {
 			filtered = append(filtered, cleaned)
+		} else if cc, hasCC := block["cache_control"]; hasCC {
+			droppedCC = cc
 		}
 	}
 	if !blockChanged {
-		return rawMsg, true, nil
+		return rawMsg, true, nil, nil
 	}
 	if len(filtered) == 0 {
-		return nil, false, nil
+		return nil, false, droppedCC, nil
+	}
+	if len(droppedCC) > 0 && !blocksHaveCacheControl(filtered) {
+		filtered[len(filtered)-1]["cache_control"] = droppedCC
 	}
 	msg["content"], _ = marshalNoEscape(filtered)
 	encoded, errMarshal := marshalNoEscape(msg)
-	return encoded, true, errMarshal
+	return encoded, true, nil, errMarshal
 }
 
-// foldSystemTurns removes ordinary mid-conversation role="system" turns, which Anthropic rejects,
-// by folding system-before-assistant turns into the preceding user turn and dropping
-// system-before-user turns. Task-notification text from a dropped turn moves to the next user turn.
-// Directive-only system turns and a final system turn pass through.
+// foldSystemTurns removes ordinary role="system" turns (both mid-conversation and trailing), which
+// Anthropic rejects mid-conversation and which bust prompt caches across turns if folded only once
+// a following assistant turn arrives. System turns preceding an assistant turn or at the end of the
+// conversation fold into the preceding user turn; system-before-user turns are dropped (preserving
+// task-notification text and cache_control). Directive-only system turns pass through.
 func foldSystemTurns(items []map[string]json.RawMessage) ([]map[string]json.RawMessage, bool) {
 	if len(items) == 0 {
 		return []map[string]json.RawMessage{}, false
@@ -1768,19 +1776,17 @@ func foldSystemTurns(items []map[string]json.RawMessage) ([]map[string]json.RawM
 						"text": rawText,
 					})
 				}
+				if cc := messageCacheControl(items[i]); len(cc) > 0 && len(out) > 0 {
+					attachCacheControl(out[len(out)-1], cc)
+				}
 				continue
 			}
-			if nextNonSys == "assistant" {
+			if nextNonSys == "assistant" || nextNonSys == "" {
 				changed = true
 				blocks := contentToBlocks(items[i]["content"])
 				if len(out) > 0 && roleOf(out[len(out)-1]) == "user" {
 					previous := out[len(out)-1]
-					if text, isText := singleTextContent(previous["content"]); isText && len(blocks) == 1 && blockIsText(blocks[0]) {
-						blockText := extractMessageText(items[i]["content"])
-						previous["content"], _ = marshalNoEscape(text + "\n\n" + blockText)
-					} else {
-						previous["content"], _ = marshalNoEscape(append(contentToBlocks(previous["content"]), blocks...))
-					}
+					previous["content"], _ = marshalNoEscape(append(contentToBlocks(previous["content"]), blocks...))
 				} else {
 					items[i]["role"] = json.RawMessage(`"user"`)
 					items[i]["content"], _ = marshalNoEscape(blocks)
@@ -1801,6 +1807,40 @@ func foldSystemTurns(items []map[string]json.RawMessage) ([]map[string]json.RawM
 	return out, changed
 }
 
+func blocksHaveCacheControl(blocks []map[string]json.RawMessage) bool {
+	for _, b := range blocks {
+		if _, ok := b["cache_control"]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func messageCacheControl(msg map[string]json.RawMessage) json.RawMessage {
+	var blocks []map[string]json.RawMessage
+	if json.Unmarshal(msg["content"], &blocks) != nil {
+		return nil
+	}
+	var cc json.RawMessage
+	for _, b := range blocks {
+		if v, ok := b["cache_control"]; ok {
+			cc = v
+		}
+	}
+	return cc
+}
+
+// attachCacheControl places cc on the last content block of msg unless msg already carries one.
+func attachCacheControl(msg map[string]json.RawMessage, cc json.RawMessage) bool {
+	blocks := contentToBlocks(msg["content"])
+	if len(blocks) == 0 || blocksHaveCacheControl(blocks) {
+		return false
+	}
+	blocks[len(blocks)-1]["cache_control"] = cc
+	msg["content"], _ = marshalNoEscape(blocks)
+	return true
+}
+
 func directiveOnlySystemMessage(msg map[string]json.RawMessage) bool {
 	var content []json.RawMessage
 	if json.Unmarshal(msg["content"], &content) != nil || len(content) != 0 {
@@ -1808,21 +1848,6 @@ func directiveOnlySystemMessage(msg map[string]json.RawMessage) bool {
 	}
 	_, ok := msg["output_config"]
 	return ok
-}
-
-// singleTextContent returns a message's string content when it is a plain string, keeping string
-// content when folding avoids the JSON overhead of converting it to a text block.
-func singleTextContent(raw json.RawMessage) (string, bool) {
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		return s, true
-	}
-	return "", false
-}
-
-func blockIsText(block map[string]json.RawMessage) bool {
-	var kind string
-	return json.Unmarshal(block["type"], &kind) == nil && kind == "text"
 }
 
 func extractMessageText(raw json.RawMessage) string {

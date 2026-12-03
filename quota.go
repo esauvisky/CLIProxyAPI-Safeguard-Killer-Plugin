@@ -84,6 +84,9 @@ func ensureQuotaFresh(key string, creds []hostAuth) {
 			continue
 		}
 		snapshot, ok := quotaSnapshots[cred.ID]
+		if ok && snapshot.Source == quotaSourceNone {
+			continue
+		}
 		if !ok || now.Sub(snapshot.FetchedAt) >= quotaRefreshAge {
 			stale = append(stale, cred)
 		}

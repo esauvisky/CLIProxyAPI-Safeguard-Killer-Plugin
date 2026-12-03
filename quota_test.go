@@ -489,6 +489,56 @@ func TestRejectedManagementKeyStopsCalls(t *testing.T) {
 	}
 }
 
+func TestEnsureQuotaFreshSkipsNoQuotaSourceAfterFirst501(t *testing.T) {
+	var fetchHits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v0/management/quota/providers":
+			_, _ = w.Write([]byte(`{"providers":[]}`))
+		case "/v0/management/quota/fetch":
+			fetchHits.Add(1)
+			w.WriteHeader(http.StatusNotImplemented)
+			_, _ = w.Write([]byte(`{"error":"no quota provider available for credential"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	origURL := managementBaseURL
+	origAge := quotaRefreshAge
+	managementBaseURL = server.URL
+	quotaRefreshAge = 0
+	t.Cleanup(func() {
+		managementBaseURL = origURL
+		quotaRefreshAge = origAge
+		managementBlocked.Store(nil)
+		quotaMu.Lock()
+		delete(quotaSnapshots, "no-quota-cred")
+		quotaMu.Unlock()
+	})
+
+	creds := []hostAuth{{ID: "no-quota-cred", AuthIndex: "idx-1", Provider: "openai-compatible-unquant.io"}}
+	refreshQuotaNow("good", creds)
+	if got := fetchHits.Load(); got != 1 {
+		t.Fatalf("initial fetch hits = %d, want 1", got)
+	}
+	snap, ok := quotaFor("no-quota-cred")
+	if !ok || snap.Source != quotaSourceNone {
+		t.Fatalf("snapshot = %+v (ok=%v), want Source=%q", snap, ok, quotaSourceNone)
+	}
+
+	// Even with quotaRefreshAge == 0 (always stale), ensureQuotaFresh must not re-poll a credential
+	// whose provider already returned 501.
+	ensureQuotaFresh("good", creds)
+	deadline := time.Now().Add(time.Second)
+	for quotaRefreshing.Load() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := fetchHits.Load(); got != 1 {
+		t.Fatalf("fetch hits after ensureQuotaFresh = %d, want 1", got)
+	}
+}
+
 func TestParseAuthWeight(t *testing.T) {
 	cases := []struct {
 		raw     string

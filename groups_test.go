@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"strings"
@@ -87,11 +88,36 @@ func TestRouteGroupOnlyClaimsGroupIDs(t *testing.T) {
 	if !resp.Handled || resp.TargetKind != "self" {
 		t.Fatalf("group route = %+v", resp)
 	}
-	raw, _ = routeGroup([]byte(`{"RequestedModel":"claude-sonnet-5-5"}`), groupConfig())
+
+	raw, _ = routeGroup([]byte(`{"RequestedModel":"claude-sonnet-5-5","SourceFormat":"claude"}`), groupConfig())
+	resp = modelRouteResponse{}
+	decodeOK(t, raw, &resp)
+	if !resp.Handled || resp.TargetKind != "self" || resp.Reason != "direct model refusal retry" {
+		t.Fatalf("direct model route = %+v", resp)
+	}
+
+	noDirectCfg := groupConfig()
+	noDirectCfg.RefusalRetries = 0
+	raw, _ = routeGroup([]byte(`{"RequestedModel":"claude-sonnet-5-5","SourceFormat":"claude"}`), noDirectCfg)
 	resp = modelRouteResponse{}
 	decodeOK(t, raw, &resp)
 	if resp.Handled {
-		t.Fatalf("plain model route handled: %+v", resp)
+		t.Fatalf("plain model route handled with refusal_retries=0: %+v", resp)
+	}
+
+	for _, skipped := range []string{
+		`{"RequestedModel":"gemini-4-carbon","SourceFormat":"claude","Metadata":{"request_path":"/v1/messages/count_tokens"}}`,
+		`{"RequestedModel":"gpt-6-luna","SourceFormat":"openai-response","Metadata":{"request_path":"/v1/responses/compact"}}`,
+		`{"RequestedModel":"gpt-6-luna","SourceFormat":"openai-response","Headers":{"Upgrade":["websocket"]}}`,
+		`{"RequestedModel":"gpt-image-2","SourceFormat":"openai-image"}`,
+		`{"RequestedModel":"gemini-4-carbon","SourceFormat":"claude","Body":"` + b64(`{"messages":[{"role":"user","content":"Reply with ONLY the suggestion, no quotes or explanation."}]}`) + `"}`,
+	} {
+		raw, _ = routeGroup([]byte(skipped), groupConfig())
+		resp = modelRouteResponse{}
+		decodeOK(t, raw, &resp)
+		if resp.Handled {
+			t.Fatalf("excluded route %s handled: %+v", skipped, resp)
+		}
 	}
 }
 
@@ -1791,5 +1817,121 @@ func TestPerEffortSelectionChoosesBestModelForRequestedEffort(t *testing.T) {
 	maxPlan := planConversation(cfg, "", group, []byte(`{"output_config":{"effort":"max"},"messages":[{"role":"user","content":"hi"}]}`), time.Now())
 	if maxPlan.Scores[0].Quality != 64.8 || maxPlan.Scores[1].Quality != 61.5 {
 		t.Fatalf("max effort qualities = (%.1f, %.1f), want (64.8, 61.5)", maxPlan.Scores[0].Quality, maxPlan.Scores[1].Quality)
+	}
+}
+
+func TestExecuteDirectModelStreamRecoversAfterTwoZeroTokenRefusals(t *testing.T) {
+	seedOrderedBenchmarks(t, "gemini-4-carbon")
+	emitted := make(chan string, 16)
+	var calls int
+	var closed []string
+	fakeHost(t, []string{"gemini-4-carbon"}, func(method string, payload any) (json.RawMessage, error) {
+		switch method {
+		case methodHostModelStream:
+			calls++
+			return json.Marshal(hostModelStreamResponse{StatusCode: 200, StreamID: fmt.Sprintf("src-%d", calls)})
+		case methodHostModelStreamRead:
+			ref := payload.(hostStreamRef)
+			if ref.StreamID == "src-1" || ref.StreamID == "src-2" {
+				chunk := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"IDoWa\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"gemini-4-carbon\",\"stop_reason\":null}}\n\n" +
+					"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+					"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+					"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\",\"stop_sequence\":null},\"usage\":{\"input_tokens\":2087,\"output_tokens\":0}}\n\n" +
+					"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+				return json.Marshal(hostStreamReadResponse{Payload: []byte(chunk), Done: true})
+			}
+			chunk := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"ok_3\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"gemini-4-carbon\",\"stop_reason\":null}}\n\n" +
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Recovered on third attempt.\"}}\n\n" +
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+				"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"input_tokens\":2087,\"output_tokens\":12}}\n\n" +
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			return json.Marshal(hostStreamReadResponse{Payload: []byte(chunk), Done: true})
+		case methodHostModelStreamClose:
+			closed = append(closed, payload.(hostStreamRef).StreamID)
+			return json.RawMessage(`{}`), nil
+		case methodHostStreamEmit:
+			emitted <- string(payload.(hostStreamEmit).Payload)
+			return json.RawMessage(`{}`), nil
+		case methodHostStreamClose:
+			emitted <- "close"
+			return json.RawMessage(`{}`), nil
+		}
+		t.Fatalf("unexpected host call %s", method)
+		return nil, nil
+	}, "only-cred")
+
+	reqJSON := `{"Model":"gemini-4-carbon","SourceFormat":"claude","Format":"claude","Stream":true,"Payload":"` +
+		b64(`{"model":"gemini-4-carbon","messages":[{"role":"user","content":"continue"}]}`) + `","stream_id":"dst"}`
+	if _, errExec := executeGroupStream([]byte(reqJSON), groupConfig()); errExec != nil {
+		t.Fatalf("executeGroupStream() error = %v", errExec)
+	}
+	var allEmitted strings.Builder
+	for {
+		ev := <-emitted
+		if ev == "close" {
+			break
+		}
+		allEmitted.WriteString(ev)
+	}
+	out := allEmitted.String()
+	if calls != 3 || strings.Join(closed, ",") != "src-1,src-2" {
+		t.Fatalf("calls = %d closed = %v", calls, closed)
+	}
+	if strings.Contains(out, `"stop_reason":"refusal"`) {
+		t.Fatalf("client saw refusal stop_reason: %s", out)
+	}
+	if !strings.Contains(out, "Recovered on third attempt.") || !strings.Contains(out, "`gemini-4-carbon` (0s, refusal) → `gemini-4-carbon` (0s, refusal) → `gemini-4-carbon`") {
+		t.Fatalf("emitted stream = %s", out)
+	}
+}
+
+func TestExecuteDirectModelStreamReturnsRefusalErrorAfterExhaustingRetries(t *testing.T) {
+	var calls int
+	fakeHost(t, []string{"gemini-4-carbon"}, func(method string, payload any) (json.RawMessage, error) {
+		switch method {
+		case methodHostModelStream:
+			calls++
+			return json.Marshal(hostModelStreamResponse{StatusCode: 200, StreamID: fmt.Sprintf("src-%d", calls)})
+		case methodHostModelStreamRead:
+			chunk := "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"},\"usage\":{\"output_tokens\":0}}\n\n"
+			return json.Marshal(hostStreamReadResponse{Payload: []byte(chunk), Done: true})
+		case methodHostModelStreamClose:
+			return json.RawMessage(`{}`), nil
+		}
+		t.Fatalf("unexpected host call %s", method)
+		return nil, nil
+	}, "only-cred")
+
+	reqJSON := `{"Model":"gemini-4-carbon","SourceFormat":"claude","Format":"claude","Stream":true,"Payload":"` +
+		b64(`{"model":"gemini-4-carbon","messages":[{"role":"user","content":"hi"}]}`) + `","stream_id":"dst"}`
+	_, errExec := executeGroupStream([]byte(reqJSON), groupConfig())
+	var errStatus *statusError
+	if !errors.As(errExec, &errStatus) {
+		t.Fatalf("error = %T (%v), want *statusError", errExec, errExec)
+	}
+	if calls != 3 || errStatus.HTTPStatus != 400 || errStatus.Code != "refusal" || !strings.Contains(errStatus.Message, "model gemini-4-carbon refused after 3 attempts") {
+		t.Fatalf("calls=%d statusError=%+v", calls, errStatus)
+	}
+}
+
+func TestExecuteDirectModelNonRefusalErrorDoesNotRetry(t *testing.T) {
+	var calls int
+	fakeHost(t, []string{"gemini-4-carbon"}, func(method string, _ any) (json.RawMessage, error) {
+		if method != methodHostModelExecute {
+			t.Fatalf("unexpected host call %s", method)
+		}
+		calls++
+		return nil, &statusError{Code: "model_not_found", Message: "host callback host.model.execute: unknown provider for model bogus", HTTPStatus: 400}
+	}, "only-cred")
+
+	reqJSON := `{"Model":"bogus","SourceFormat":"claude","Format":"claude","Payload":"` + b64(`{"model":"bogus","messages":[]}`) + `"}`
+	_, errExec := executeGroup([]byte(reqJSON), groupConfig())
+	var errStatus *statusError
+	if !errors.As(errExec, &errStatus) {
+		t.Fatalf("error = %T (%v), want *statusError", errExec, errExec)
+	}
+	if calls != 1 || errStatus.HTTPStatus != 400 || errStatus.Message != "unknown provider for model bogus" {
+		t.Fatalf("calls=%d statusError=%+v", calls, errStatus)
 	}
 }

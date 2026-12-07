@@ -69,7 +69,8 @@ type rankEntry struct {
 // decision is one routing or scheduling choice, kept in a ring buffer for the UI.
 type decision struct {
 	Time time.Time `json:"time"`
-	// Kind is "balance" (credential pick for a model) or "group" (model group fallback).
+	// Kind is "balance" (credential pick for a model), "group" (model group fallback),
+	// "route" (group conversation routing event), or "retry" (direct single-model refusal retry).
 	Kind    string `json:"kind"`
 	Model   string `json:"model"`
 	Session string `json:"session,omitempty"`

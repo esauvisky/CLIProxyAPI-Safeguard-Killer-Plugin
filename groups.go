@@ -33,7 +33,12 @@ type modelRegistrationResponse struct {
 }
 
 type modelRouteRequest struct {
-	RequestedModel string `json:"RequestedModel"`
+	SourceFormat   string         `json:"SourceFormat"`
+	RequestedModel string         `json:"RequestedModel"`
+	Stream         bool           `json:"Stream"`
+	Headers        http.Header    `json:"Headers"`
+	Body           []byte         `json:"Body"`
+	Metadata       map[string]any `json:"Metadata"`
 }
 
 type modelRouteResponse struct {
@@ -126,17 +131,55 @@ func groupModelRegistration(cfg pluginConfig) modelRegistrationResponse {
 	return modelRegistrationResponse{Provider: groupProvider, Models: models}
 }
 
-// routeGroup sends requests for group codenames (and Claude Code's hardcoded refusal-fallback or
-// subagent fallback model IDs when fallback_on_refusal is active) to this plugin's executor.
+// routeGroup sends requests for group codenames, Claude Code's hardcoded refusal-fallback model IDs,
+// and direct single-model chat requests (when fallback_on_refusal and refusal_retries > 0) to this
+// plugin's executor.
 func routeGroup(raw []byte, cfg pluginConfig) ([]byte, error) {
 	var req modelRouteRequest
 	if errUnmarshal := json.Unmarshal(raw, &req); errUnmarshal != nil {
 		return nil, errUnmarshal
 	}
-	if _, ok := resolveTargetGroup(cfg, req.RequestedModel, ""); !ok {
-		return okEnvelope(modelRouteResponse{Handled: false})
+	if _, ok := resolveTargetGroup(cfg, req.RequestedModel, ""); ok {
+		return okEnvelope(modelRouteResponse{Handled: true, TargetKind: "self", Reason: "model group"})
 	}
-	return okEnvelope(modelRouteResponse{Handled: true, TargetKind: "self", Reason: "model group"})
+	if shouldRouteDirectModel(req, cfg) {
+		return okEnvelope(modelRouteResponse{Handled: true, TargetKind: "self", Reason: "direct model refusal retry"})
+	}
+	return okEnvelope(modelRouteResponse{Handled: false})
+}
+
+func shouldRouteDirectModel(req modelRouteRequest, cfg pluginConfig) bool {
+	if !cfg.Features.FallbackOnRefusal || cfg.RefusalRetries <= 0 {
+		return false
+	}
+	if strings.TrimSpace(req.RequestedModel) == "" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(req.SourceFormat)) {
+	case "", "claude", "openai", "openai-response", "gemini":
+	default:
+		return false
+	}
+	if strings.EqualFold(req.Headers.Get("Upgrade"), "websocket") {
+		return false
+	}
+	if path, ok := req.Metadata["request_path"].(string); ok {
+		lowerPath := strings.ToLower(path)
+		for _, skip := range []string{"count_tokens", "counttokens", "/compact", "/images/", "/embeddings", "/audio/", "/moderations", "/videos"} {
+			if strings.Contains(lowerPath, skip) {
+				return false
+			}
+		}
+	}
+	if len(req.Body) > 0 {
+		if isAuxiliaryRequest(req.Body) {
+			return false
+		}
+		if cfg.Features.BypassAutoModeClassifier && detectAutoModeClassifierKind(req.Body, req.Stream) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // resolveTargetGroup finds the configured group for a requested model ID, or maps Claude Code's
@@ -185,6 +228,9 @@ func executeGroup(raw []byte, cfg pluginConfig) ([]byte, error) {
 	session := conversationKey(req)
 	group, ok := resolveTargetGroup(cfg, req.Model, session)
 	if !ok {
+		if cfg.Features.FallbackOnRefusal && cfg.RefusalRetries > 0 && strings.TrimSpace(req.Model) != "" {
+			return executeDirectModel(req, session, cfg)
+		}
 		return nil, fmt.Errorf("model group %s is not configured", req.Model)
 	}
 	now := time.Now()
@@ -294,6 +340,9 @@ func executeGroupStream(raw []byte, cfg pluginConfig) ([]byte, error) {
 	session := conversationKey(req)
 	group, ok := resolveTargetGroup(cfg, req.Model, session)
 	if !ok {
+		if cfg.Features.FallbackOnRefusal && cfg.RefusalRetries > 0 && strings.TrimSpace(req.Model) != "" {
+			return executeDirectModelStream(req, session, cfg)
+		}
 		return nil, fmt.Errorf("model group %s is not configured", req.Model)
 	}
 	now := time.Now()
@@ -660,4 +709,177 @@ func failedModels(attempts []groupAttempt) []string {
 		}
 	}
 	return out
+}
+
+func isRetryableRefusalError(err error) bool {
+	if err == nil {
+		return false
+	}
+	raw := err.Error()
+	return summarizeAttemptReason(raw) == "empty response" || classifyAttemptFailure(raw) == "refusal"
+}
+
+func unwrapHostCallbackError(err error) error {
+	var errStatus *statusError
+	if !errors.As(err, &errStatus) {
+		return err
+	}
+	msg := strings.TrimSpace(errStatus.Message)
+	for _, prefix := range []string{"host callback host.model.execute_stream: ", "host callback host.model.execute: "} {
+		msg = strings.TrimSpace(strings.TrimPrefix(msg, prefix))
+	}
+	return &statusError{Code: errStatus.Code, Message: msg, HTTPStatus: errStatus.HTTPStatus}
+}
+
+func directRefusalFailure(model string, attempts []groupAttempt, lastErr error) error {
+	parts := make([]string, 0, len(attempts))
+	for _, attempt := range attempts {
+		parts = append(parts, attempt.Result)
+	}
+	status := http.StatusBadRequest
+	var errStatus *statusError
+	if errors.As(lastErr, &errStatus) && errStatus.HTTPStatus != 0 {
+		status = errStatus.HTTPStatus
+	}
+	return &statusError{
+		Code:       "refusal",
+		Message:    fmt.Sprintf("model %s refused after %d attempts (%s)", model, len(attempts), strings.Join(parts, "; ")),
+		HTTPStatus: status,
+	}
+}
+
+func recordDirectRetryDecision(model, session string, attempts []groupAttempt, served string) {
+	reason := fmt.Sprintf("refused after %d attempts", len(attempts))
+	if served != "" {
+		reason = fmt.Sprintf("served by %s on attempt %d", served, len(attempts))
+	}
+	stateMu.Lock()
+	recordDecision(decision{Time: time.Now(), Kind: "retry", Model: model, Session: session, AuthID: served, Reason: reason, Attempts: attempts, Version: pluginVersion})
+	stateMu.Unlock()
+}
+
+func executeDirectModel(req executorRequest, session string, cfg pluginConfig) ([]byte, error) {
+	model := strings.TrimSpace(req.Model)
+	aux := isAuxiliaryRequest(req.Payload)
+	sanitizedPayload, sanitizedHeaders, _, _, errSanitize := sanitizeRequest(req.Payload, req.Headers, cfg)
+	if errSanitize != nil {
+		return nil, errSanitize
+	}
+	maxAttempts := 1 + cfg.RefusalRetries
+	attempts := make([]groupAttempt, 0, maxAttempts)
+	salvaged := ""
+	var lastErr error
+
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		body, errBody := attemptBody(sanitizedPayload, model, cfg, salvaged)
+		if errBody != nil {
+			return nil, errBody
+		}
+		attemptStart := time.Now()
+		rawResp, errCall := hostCall(methodHostModelExecute, hostModelRequest{
+			EntryProtocol: req.SourceFormat, ExitProtocol: req.Format, Model: model, Body: body,
+			Headers: sanitizedHeaders, Query: req.Query, Alt: req.Alt, HostCallbackID: req.HostCallbackID,
+		})
+		if errCall != nil {
+			if !isRetryableRefusalError(errCall) {
+				return nil, unwrapHostCallbackError(errCall)
+			}
+			attempts = append(attempts, groupAttempt{Model: model, Result: "failed: " + errCall.Error(), Duration: time.Since(attemptStart)})
+			lastErr = errCall
+			continue
+		}
+		var resp hostModelResponse
+		if errDecode := json.Unmarshal(rawResp, &resp); errDecode != nil {
+			return nil, fmt.Errorf("decode host.model.execute response: %w", errDecode)
+		}
+		errRefusal, attemptSalvaged := checkNonStreamResponse(resp.Body)
+		if errRefusal != nil {
+			if !isRetryableRefusalError(errRefusal) {
+				return nil, unwrapHostCallbackError(errRefusal)
+			}
+			attempts = append(attempts, groupAttempt{Model: model, Result: "failed: " + errRefusal.Error(), Duration: time.Since(attemptStart), Salvaged: attemptSalvaged})
+			if attemptSalvaged != "" {
+				salvaged = attemptSalvaged
+			}
+			lastErr = errRefusal
+			continue
+		}
+		attempts = append(attempts, groupAttempt{Model: model, Result: "served", Duration: time.Since(attemptStart)})
+		payload := resp.Body
+		if len(attempts) > 1 {
+			recordDirectRetryDecision(model, session, attempts, model)
+			if !aux {
+				ensureBenchmarksFresh()
+				notice := buildDirectRetryNotice(cfg, model, attempts) + salvageNotice(attempts)
+				payload = injectNonStreamNotice(payload, effectiveFormat(req.Format, req.SourceFormat), notice)
+			}
+		}
+		return okEnvelope(executorResponse{Payload: payload, Headers: cleanResponseHeaders(resp.Headers)})
+	}
+	recordDirectRetryDecision(model, session, attempts, "")
+	return nil, directRefusalFailure(model, attempts, lastErr)
+}
+
+func executeDirectModelStream(req executorRequest, session string, cfg pluginConfig) ([]byte, error) {
+	model := strings.TrimSpace(req.Model)
+	aux := isAuxiliaryRequest(req.Payload)
+	sanitizedPayload, sanitizedHeaders, _, hadSafeguards, errSanitize := sanitizeRequest(req.Payload, req.Headers, cfg)
+	if errSanitize != nil {
+		return nil, errSanitize
+	}
+	stampSafeguards := cfg.Features.BypassAutoModeClassifier && hadSafeguards
+	maxAttempts := 1 + cfg.RefusalRetries
+	attempts := make([]groupAttempt, 0, maxAttempts)
+	salvaged := ""
+	var lastErr error
+
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		body, errBody := attemptBody(sanitizedPayload, model, cfg, salvaged)
+		if errBody != nil {
+			return nil, errBody
+		}
+		attemptStart := time.Now()
+		rawResp, errCall := hostCall(methodHostModelStream, hostModelRequest{
+			EntryProtocol: req.SourceFormat, ExitProtocol: req.Format, Model: model, Stream: true, Body: body,
+			Headers: sanitizedHeaders, Query: req.Query, Alt: req.Alt, HostCallbackID: req.HostCallbackID,
+		})
+		if errCall != nil {
+			if !isRetryableRefusalError(errCall) {
+				return nil, unwrapHostCallbackError(errCall)
+			}
+			attempts = append(attempts, groupAttempt{Model: model, Result: "failed: " + errCall.Error(), Duration: time.Since(attemptStart)})
+			lastErr = errCall
+			continue
+		}
+		var resp hostModelStreamResponse
+		if errDecode := json.Unmarshal(rawResp, &resp); errDecode != nil {
+			return nil, fmt.Errorf("decode host.model.execute_stream response: %w", errDecode)
+		}
+		prefetched, done, attemptSalvaged, errPrefetch := prefetchStream(resp.StreamID, req.HostCallbackID, true, cfg.StreamPrefetchBytes)
+		if errPrefetch != nil {
+			if !isRetryableRefusalError(errPrefetch) {
+				return nil, unwrapHostCallbackError(errPrefetch)
+			}
+			attempts = append(attempts, groupAttempt{Model: model, Result: "failed: " + errPrefetch.Error(), Duration: time.Since(attemptStart), Salvaged: attemptSalvaged})
+			if attemptSalvaged != "" {
+				salvaged = attemptSalvaged
+			}
+			lastErr = errPrefetch
+			continue
+		}
+		attempts = append(attempts, groupAttempt{Model: model, Result: "served", Duration: time.Since(attemptStart)})
+		shiftIndices := false
+		if len(attempts) > 1 {
+			recordDirectRetryDecision(model, session, attempts, model)
+			if !aux {
+				ensureBenchmarksFresh()
+				notice := buildDirectRetryNotice(cfg, model, attempts) + salvageNotice(attempts)
+				prefetched, shiftIndices = injectStreamNotice(prefetched, effectiveFormat(req.Format, req.SourceFormat), notice)
+			}
+		}
+		go forwardStream(resp.StreamID, req.StreamID, req.HostCallbackID, prefetched, done, shiftIndices, stampSafeguards, false, "", modelGroup{}, model)
+		return okEnvelope(executorStreamOpenResponse{Headers: cleanResponseHeaders(resp.Headers)})
+	}
+	recordDirectRetryDecision(model, session, attempts, "")
+	return nil, directRefusalFailure(model, attempts, lastErr)
 }

@@ -227,7 +227,7 @@ func summarizeAttemptReason(detail string) string {
 	switch {
 	case strings.Contains(lower, "cyber_policy") || strings.Contains(lower, "cybersecurity policy") || strings.Contains(lower, "cybersecurity risk"):
 		return "refusal: cyber"
-	case strings.Contains(lower, "blocked by") && strings.Contains(lower, "filter"):
+	case (strings.Contains(lower, "blocked by") && strings.Contains(lower, "filter")) || strings.Contains(lower, "upstream blocked the prompt"):
 		return "refusal: filter"
 	case detail == "refusal":
 		return "refusal"
@@ -368,6 +368,32 @@ func buildGroupNotice(cfg pluginConfig, group modelGroup, attempts []groupAttemp
 		return fmt.Sprintf("%sswitched from %s → %s", prefix, prevLabel, servedLabel)
 	}
 	return fmt.Sprintf("%s%s → %s", prefix, prevLabel, servedLabel)
+}
+
+func buildDirectRetryNotice(cfg pluginConfig, model string, attempts []groupAttempt) string {
+	if !cfg.Features.ClientFallbackNotices {
+		return ""
+	}
+	var failedChain []string
+	for _, attempt := range attempts {
+		if attempt.Result == "served" {
+			break
+		}
+		if !strings.HasPrefix(attempt.Result, "failed: ") {
+			continue
+		}
+		secs := formatAttemptSecs(attempt.Duration)
+		rawDetail := strings.TrimPrefix(attempt.Result, "failed: ")
+		reason := summarizeAttemptReason(rawDetail)
+		if cfg.Features.VerboseNotices {
+			reason = strings.Join(strings.Fields(rawDetail), " ")
+		}
+		failedChain = append(failedChain, fmt.Sprintf("`%s` (%s, %s)", attempt.Model, secs, reason))
+	}
+	if len(failedChain) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s%s → %s", cfg.Features.effectiveNoticePrefix(), strings.Join(failedChain, " → "), formatModelWithBenchmark(model))
 }
 
 func hasRefusalAttempt(attempts []groupAttempt) bool {

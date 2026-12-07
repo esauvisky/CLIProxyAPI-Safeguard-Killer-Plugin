@@ -754,6 +754,9 @@ const uiHTML = `<!doctype html>
         <label class="field"><span class="cfg-key">Stream prefetch bytes</span>
           <input class="input" type="number" step="1" min="1" data-field="stream_prefetch_bytes" data-setting="stream_prefetch_bytes">
           <span class="hint">Bytes of visible text a group stream holds back and checks for refusals before forwarding to the client.</span></label>
+        <label class="field"><span class="cfg-key">Direct refusal retries</span>
+          <input class="input" type="number" step="1" min="0" data-field="refusal_retries" data-setting="refusal_retries">
+          <span class="hint">Times to retry a direct single-model request on refusal or empty response when Fallback on refusal is enabled (0 disables).</span></label>
       </div>
     </section>
 
@@ -1183,6 +1186,7 @@ function canonConfig(cfg) {
     min_remaining: cfg.min_remaining,
     idle_minutes: cfg.idle_minutes,
     stream_prefetch_bytes: cfg.stream_prefetch_bytes,
+    refusal_retries: cfg.refusal_retries,
     groups: groupsOf(cfg).map(g => ({ id: g.id, name: g.name, mode: g.mode, models: g.models.map(m => ({ id: m.id, disabled: m.disabled === true })) })),
     features: featuresOf(cfg),
   });
@@ -1198,6 +1202,7 @@ function loadDraft(cfg) {
       min_remaining_pct: fracToPct(cfg.min_remaining),
       idle_minutes: String(cfg.idle_minutes),
       stream_prefetch_bytes: String(cfg.stream_prefetch_bytes),
+      refusal_retries: String(cfg.refusal_retries),
       key: '',
     },
     features: featuresOf(cfg),
@@ -1240,6 +1245,8 @@ function validateDraft() {
   if (!Number.isInteger(idle) || idle < 0) errors.push(['idle_minutes', 'Idle minutes must be a non-negative whole number, got "' + s.idle_minutes + '"']);
   const prefetch = parseNum(s.stream_prefetch_bytes);
   if (!Number.isInteger(prefetch) || prefetch < 1) errors.push(['stream_prefetch_bytes', 'Stream prefetch bytes must be a whole number of at least 1, got "' + s.stream_prefetch_bytes + '"']);
+  const refusalRetries = parseNum(s.refusal_retries);
+  if (!Number.isInteger(refusalRetries) || refusalRetries < 0) errors.push(['refusal_retries', 'Direct refusal retries must be a non-negative whole number, got "' + s.refusal_retries + '"']);
 
   const groups = draft.groups.map(g => ({
     id: g.id.trim(), name: g.name.trim(), mode: g.mode,
@@ -1282,6 +1289,7 @@ function validateDraft() {
       min_remaining: minFrac,
       idle_minutes: idle,
       stream_prefetch_bytes: prefetch,
+      refusal_retries: refusalRetries,
       groups: groups,
       features: features,
     },
@@ -1356,6 +1364,7 @@ async function saveValidated(cfg) {
   merged.min_remaining = cfg.min_remaining;
   merged.idle_minutes = cfg.idle_minutes;
   merged.stream_prefetch_bytes = cfg.stream_prefetch_bytes;
+  merged.refusal_retries = cfg.refusal_retries;
   if (draft.settings.key.trim() !== '') merged.management_key = draft.settings.key.trim();
   else if (!merged.management_key && isPlainObject(merged.management) && typeof merged.management.key === 'string' && merged.management.key !== '') {
     merged.management_key = merged.management.key;
@@ -1879,7 +1888,7 @@ function renderDecisions() {
     if (d.kind === 'balance') {
       if (d.ranking && d.ranking.length > 0) extra = details(key, 'Ranking (' + d.ranking.length + ')', renderRanking(d));
       chosen = d.auth_id ? esc(credNameByID(d.auth_id)) : '<span class="badge bad">none</span>';
-    } else if (d.kind === 'group') {
+    } else if (d.kind === 'group' || d.kind === 'retry') {
       if (d.attempts && d.attempts.length > 0) extra = renderAttempts(d);
       extra += renderModelScores(d);
       chosen = d.auth_id ? '<span class="mono">' + esc(d.auth_id) + '</span>' : '<span class="badge bad">none</span>';

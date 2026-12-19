@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"reflect"
 	"strings"
 	"sync"
@@ -256,7 +257,7 @@ func TestExecuteGroupStreamForwardsChunks(t *testing.T) {
 	}, "only-cred")
 	setQuota(t, "only-cred", quotaWindow{Name: "daily", Remaining: 1, ResetAt: time.Now().Add(time.Hour)})
 	seedOrderedBenchmarks(t, "glm-5.3-uncensored", "deepseek-v4.1-flash-uncensored", "abliterated")
-	raw, errExec := executeGroupStream([]byte(`{"Model":"uncensored-models","SourceFormat":"claude","Stream":true,"Payload":"`+b64(`{"model":"x","stream":true}`)+`","stream_id":"dst"}`), groupConfig())
+	raw, errExec := executeGroupStream([]byte(`{"Headers":{"User-Agent":["claude-cli/2.1.331 (external, cli)"]},"Model":"uncensored-models","SourceFormat":"claude","Stream":true,"Payload":"`+b64(`{"model":"x","stream":true}`)+`","stream_id":"dst"}`), groupConfig())
 	if errExec != nil {
 		t.Fatalf("executeGroupStream() error = %v", errExec)
 	}
@@ -378,7 +379,7 @@ func TestExecuteGroupStreamFallsThroughSafeguardRefusalAndRemembersSession(t *te
 	setQuota(t, "only-cred", quotaWindow{Name: "daily", Remaining: 1, ResetAt: time.Now().Add(time.Hour)})
 
 	// Session ID is inside payload metadata.user_id (not top-level req.Metadata), matching production.
-	reqJSON := `{"Model":"uncensored-models","SourceFormat":"claude","Format":"claude","Stream":true,"Payload":"` +
+	reqJSON := `{"Headers":{"User-Agent":["claude-cli/2.1.331 (external, cli)"]},"Model":"uncensored-models","SourceFormat":"claude","Format":"claude","Stream":true,"Payload":"` +
 		b64(`{"model":"uncensored-models","metadata":{"user_id":"user_abc_session_fd8e6192-7710-4bb9-8cf9-bc9a30d6549f"},"messages":[{"role":"user","content":"`+claudeRefusalRetryNudge+`"}]}`) + `","stream_id":"dst"}`
 	if _, errExec := executeGroupStream([]byte(reqJSON), groupConfig()); errExec != nil {
 		t.Fatalf("executeGroupStream() error = %v", errExec)
@@ -1674,7 +1675,7 @@ func TestRefusalRetryContinuesFromSalvagedDraft(t *testing.T) {
 	}, "only-cred")
 	setQuota(t, "only-cred", quotaWindow{Name: "daily", Remaining: 1, ResetAt: time.Now().Add(time.Hour)})
 
-	raw, errExec := executeGroup([]byte(`{"Model":"uncensored-models","SourceFormat":"openai","Format":"openai","Payload":"`+b64(`{"model":"uncensored-models","messages":[{"role":"user","content":"solve"}]}`)+`","host_callback_id":"cb"}`), groupConfig())
+	raw, errExec := executeGroup([]byte(`{"Headers":{"User-Agent":["claude-cli/2.1.331 (external, cli)"]},"Model":"uncensored-models","SourceFormat":"openai","Format":"openai","Payload":"`+b64(`{"model":"uncensored-models","messages":[{"role":"user","content":"solve"}]}`)+`","host_callback_id":"cb"}`), groupConfig())
 	if errExec != nil {
 		t.Fatalf("executeGroup() error = %v", errExec)
 	}
@@ -1861,7 +1862,7 @@ func TestExecuteDirectModelStreamRecoversAfterTwoZeroTokenRefusals(t *testing.T)
 		return nil, nil
 	}, "only-cred")
 
-	reqJSON := `{"Model":"gemini-4-carbon","SourceFormat":"claude","Format":"claude","Stream":true,"Payload":"` +
+	reqJSON := `{"Headers":{"User-Agent":["claude-cli/2.1.331 (external, cli)"]},"Model":"gemini-4-carbon","SourceFormat":"claude","Format":"claude","Stream":true,"Payload":"` +
 		b64(`{"model":"gemini-4-carbon","messages":[{"role":"user","content":"continue"}]}`) + `","stream_id":"dst"}`
 	if _, errExec := executeGroupStream([]byte(reqJSON), groupConfig()); errExec != nil {
 		t.Fatalf("executeGroupStream() error = %v", errExec)
@@ -1933,5 +1934,83 @@ func TestExecuteDirectModelNonRefusalErrorDoesNotRetry(t *testing.T) {
 	}
 	if calls != 1 || errStatus.HTTPStatus != 400 || errStatus.Message != "unknown provider for model bogus" {
 		t.Fatalf("calls=%d statusError=%+v", calls, errStatus)
+	}
+}
+
+func TestExhaustedGroupNoticeOnlyForCodingHarnesses(t *testing.T) {
+	fakeHost(t, []string{"glm-5.3-uncensored", "abliterated"}, func(method string, payload any) (json.RawMessage, error) {
+		if method != methodHostModelExecute {
+			t.Fatalf("unexpected host call %s", method)
+		}
+		return json.Marshal(hostModelResponse{StatusCode: 200, Body: []byte(`{"choices":[{"index":0,"message":{"role":"assistant","content":"Sorry, I cannot fulfill your request."},"finish_reason":"stop"}]}`)})
+	}, "only-cred")
+	setQuota(t, "only-cred", quotaWindow{Name: "daily", Remaining: 1, ResetAt: time.Now().Add(time.Hour)})
+	cfg := groupConfig()
+	cfg.Groups[0].Models = ratedGroupModels("glm-5.3-uncensored", "abliterated")
+	seedOrderedBenchmarks(t, "glm-5.3-uncensored", "abliterated")
+	request := func(userAgent string) ([]byte, error) {
+		return executeGroup([]byte(`{"Model":"uncensored-models","SourceFormat":"openai","Format":"openai","Headers":{"User-Agent":["`+userAgent+`"]},"Payload":"`+b64(`{"model":"uncensored-models","messages":[{"role":"user","content":"hi"}]}`)+`","host_callback_id":"cb"}`), cfg)
+	}
+
+	raw, errExec := request("claude-cli/2.1.331 (external, cli)")
+	if errExec != nil {
+		t.Fatalf("Claude Code CLI got error %v, want notice", errExec)
+	}
+	var resp executorResponse
+	decodeOK(t, raw, &resp)
+	if !strings.Contains(string(resp.Payload), "every model in") {
+		t.Fatalf("Claude Code CLI payload = %s", resp.Payload)
+	}
+
+	_, errExec = request("claude-cli/2.1.332 (external, sdk-py, agent-sdk/0.2.189)")
+	var errStatus *statusError
+	if !errors.As(errExec, &errStatus) || errStatus.Code != "model_group_exhausted" {
+		t.Fatalf("Agent SDK client got %v, want model_group_exhausted error", errExec)
+	}
+}
+
+func TestCodingHarnessUserAgents(t *testing.T) {
+	for ua, want := range map[string]bool{
+		"claude-cli/2.1.331 (external, cli)":                          true,
+		"claude-cli/2.1.331 (external, claude-vscode, agent-sdk/1.0)": true,
+		"opencode/1.2.0": true,
+		"codex_cli_rs/0.149.1 (Mac OS 26.5.2; arm64)":              true,
+		"codex-tui/0.149.1":                                        true,
+		"claude-cli/2.1.332 (external, sdk-py, agent-sdk/0.2.189)": false,
+		"claude-cli/2.1.332 (external, sdk-ts, agent-sdk/0.2.189)": false,
+		"Python-urllib/3.14":                                       false,
+		"":                                                         false,
+	} {
+		if got := isCodingHarness(http.Header{"User-Agent": []string{ua}}); got != want {
+			t.Errorf("isCodingHarness(%q) = %v, want %v", ua, got, want)
+		}
+	}
+}
+
+func TestNonCodingHarnessGetsNoModelSwitchNotice(t *testing.T) {
+	fakeHost(t, []string{"glm-5.3-uncensored", "abliterated"}, func(method string, payload any) (json.RawMessage, error) {
+		if method != methodHostModelExecute {
+			t.Fatalf("unexpected host call %s", method)
+		}
+		return json.Marshal(hostModelResponse{StatusCode: 200, Body: []byte(`{"choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}`)})
+	}, "only-cred")
+	setQuota(t, "only-cred", quotaWindow{Name: "daily", Remaining: 1, ResetAt: time.Now().Add(time.Hour)})
+	cfg := groupConfig()
+	cfg.Groups[0].Models = ratedGroupModels("glm-5.3-uncensored", "abliterated")
+	seedOrderedBenchmarks(t, "glm-5.3-uncensored", "abliterated")
+	request := func(userAgent, session string) string {
+		raw, errExec := executeGroup([]byte(`{"Model":"uncensored-models","SourceFormat":"openai","Format":"openai","Headers":{"User-Agent":["`+userAgent+`"],"X-Claude-Code-Session-Id":["`+session+`"]},"Payload":"`+b64(`{"model":"uncensored-models","messages":[{"role":"user","content":"hi"}]}`)+`","host_callback_id":"cb"}`), cfg)
+		if errExec != nil {
+			t.Fatalf("executeGroup() error = %v", errExec)
+		}
+		var resp executorResponse
+		decodeOK(t, raw, &resp)
+		return string(resp.Payload)
+	}
+	if got := request("claude-cli/2.1.331 (external, cli)", "11111111-1111-4111-8111-111111111111"); !strings.Contains(got, "from here onwards") {
+		t.Fatalf("Claude Code CLI payload has no start notice: %s", got)
+	}
+	if got := request("claude-cli/2.1.332 (external, sdk-py, agent-sdk/0.2.189)", "22222222-2222-4222-8222-222222222222"); strings.Contains(got, "from here onwards") || strings.Contains(got, "Safeguard Killer") {
+		t.Fatalf("Agent SDK payload got a notice: %s", got)
 	}
 }

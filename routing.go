@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -616,6 +617,17 @@ func classifyAttemptFailure(rawDetail string) string {
 		return "refusal"
 	}
 	return "transient"
+}
+
+// codingHarnessUA matches interactive coding harnesses (Claude Code CLI and IDE entrypoints,
+// OpenCode, Codex) whose users read Safeguard Killer's notices in the chat. Other clients, such
+// as custom harnesses built on the Claude Agent SDK ("sdk-py", "sdk-ts"), get no notices in the
+// model's reply, and a real error when every model in a group fails, so they can handle it
+// themselves.
+var codingHarnessUA = regexp.MustCompile(`^(claude-cli/\S+ \(external, (cli|claude-vscode|claude-jetbrains)[,)]|opencode/|codex)`)
+
+func isCodingHarness(headers http.Header) bool {
+	return codingHarnessUA.MatchString(headers.Get("User-Agent"))
 }
 
 // isAuxiliaryRequest reports whether the request is a background helper call (such as Claude Code's

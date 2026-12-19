@@ -311,7 +311,7 @@ func executeGroup(raw []byte, cfg pluginConfig) ([]byte, error) {
 		recordGroupDecision(group, session, attempts, model, plan.SelectedScores)
 		prevModel := recordServed(cfg, session, group.ID, model, prevLookupModel, req.Payload, time.Now())
 		observeConversationUsage(session, group.ID, bodyOut)
-		if !aux {
+		if !aux && isCodingHarness(req.Headers) {
 			// Without a session identity every turn looks new, so only identified conversations announce a start.
 			started := session != "" && prevModel == ""
 			notice := buildGroupNotice(cfg, group, attempts, model, prevModel, started, suppressedRefusals(session, group.ID, failedModels(attempts)), plan.SelectedScores) + salvageNotice(attempts)
@@ -320,7 +320,7 @@ func executeGroup(raw []byte, cfg pluginConfig) ([]byte, error) {
 		return okEnvelope(executorResponse{Payload: bodyOut, Headers: cleanResponseHeaders(resp.Headers)})
 	}
 	recordGroupDecision(group, session, attempts, "", plan.Scores)
-	if !aux && cfg.Features.ClientFallbackNotices && hasRefusalAttempt(attempts) {
+	if !aux && cfg.Features.ClientFallbackNotices && isCodingHarness(req.Headers) && hasRefusalAttempt(attempts) {
 		notice := buildGroupExhaustedNotice(cfg, group, attempts)
 		bodyOut := buildExhaustedNonStreamBody(effectiveFormat(req.Format, req.SourceFormat), group.ID, notice)
 		return okEnvelope(executorResponse{Payload: bodyOut, Headers: http.Header{"Content-Type": []string{"application/json"}}})
@@ -426,7 +426,7 @@ func executeGroupStream(raw []byte, cfg pluginConfig) ([]byte, error) {
 		for _, ch := range prefetched {
 			observeConversationUsage(session, group.ID, ch)
 		}
-		if !aux {
+		if !aux && isCodingHarness(req.Headers) {
 			// Without a session identity every turn looks new, so only identified conversations announce a start.
 			started := session != "" && prevModel == ""
 			notice := buildGroupNotice(cfg, group, attempts, model, prevModel, started, suppressedRefusals(session, group.ID, failedModels(attempts)), plan.SelectedScores) + salvageNotice(attempts)
@@ -436,7 +436,7 @@ func executeGroupStream(raw []byte, cfg pluginConfig) ([]byte, error) {
 		return okEnvelope(executorStreamOpenResponse{Headers: cleanResponseHeaders(resp.Headers)})
 	}
 	recordGroupDecision(group, session, attempts, "", plan.Scores)
-	if !aux && cfg.Features.ClientFallbackNotices && len(attempts) > 0 {
+	if !aux && cfg.Features.ClientFallbackNotices && isCodingHarness(req.Headers) && len(attempts) > 0 {
 		notice := buildGroupExhaustedNotice(cfg, group, attempts)
 		go emitExhaustedNoticeStream(req.StreamID, req.HostCallbackID, effectiveFormat(req.Format, req.SourceFormat), group.ID, notice)
 		return okEnvelope(executorStreamOpenResponse{Headers: http.Header{"Content-Type": []string{"text/event-stream; charset=utf-8"}}})
@@ -808,7 +808,7 @@ func executeDirectModel(req executorRequest, session string, cfg pluginConfig) (
 		payload := resp.Body
 		if len(attempts) > 1 {
 			recordDirectRetryDecision(model, session, attempts, model)
-			if !aux {
+			if !aux && isCodingHarness(req.Headers) {
 				ensureBenchmarksFresh()
 				notice := buildDirectRetryNotice(cfg, model, attempts) + salvageNotice(attempts)
 				payload = injectNonStreamNotice(payload, effectiveFormat(req.Format, req.SourceFormat), notice)
@@ -871,7 +871,7 @@ func executeDirectModelStream(req executorRequest, session string, cfg pluginCon
 		shiftIndices := false
 		if len(attempts) > 1 {
 			recordDirectRetryDecision(model, session, attempts, model)
-			if !aux {
+			if !aux && isCodingHarness(req.Headers) {
 				ensureBenchmarksFresh()
 				notice := buildDirectRetryNotice(cfg, model, attempts) + salvageNotice(attempts)
 				prefetched, shiftIndices = injectStreamNotice(prefetched, effectiveFormat(req.Format, req.SourceFormat), notice)

@@ -748,6 +748,9 @@ const uiHTML = `<!doctype html>
         <label class="field"><span class="cfg-key">Min remaining (%)</span>
           <input class="input" type="number" step="any" min="0" max="99.999" data-field="min_remaining" data-setting="min_remaining_pct">
           <span class="hint">Every applicable quota window must keep at least this much for a credential to be used.</span></label>
+        <label class="field"><span class="cfg-key">Quota pace weight</span>
+          <input class="input" type="number" step="any" min="0" data-field="quota_pace_weight" data-setting="quota_pace_weight">
+          <span class="hint">Group score points per doubling of a model's quota pace (remaining ÷ hours to reset, summed over its credentials) against the group's other models, so quota that resets soon gets used first. Capped at 4 doublings either way; 0 disables.</span></label>
         <label class="field"><span class="cfg-key">Idle minutes</span>
           <input class="input" type="number" step="1" min="0" data-field="idle_minutes" data-setting="idle_minutes">
           <span class="hint">Credential bindings may change after this idle period (0 disables credential stickiness). Group models stay pinned across idle gaps until compaction, reset, or becoming unusable.</span></label>
@@ -1184,6 +1187,7 @@ function featuresOf(cfg) {
 function canonConfig(cfg) {
   return JSON.stringify({
     min_remaining: cfg.min_remaining,
+    quota_pace_weight: cfg.quota_pace_weight,
     idle_minutes: cfg.idle_minutes,
     stream_prefetch_bytes: cfg.stream_prefetch_bytes,
     refusal_retries: cfg.refusal_retries,
@@ -1200,6 +1204,7 @@ function loadDraft(cfg) {
   draft = {
     settings: {
       min_remaining_pct: fracToPct(cfg.min_remaining),
+      quota_pace_weight: String(cfg.quota_pace_weight),
       idle_minutes: String(cfg.idle_minutes),
       stream_prefetch_bytes: String(cfg.stream_prefetch_bytes),
       refusal_retries: String(cfg.refusal_retries),
@@ -1241,6 +1246,8 @@ function validateDraft() {
   const minPct = parseNum(s.min_remaining_pct);
   const minFrac = Number((minPct / 100).toPrecision(12));
   if (!Number.isFinite(minPct) || minFrac < 0 || minFrac >= 1) errors.push(['min_remaining', 'Min remaining must be a percentage in [0, 100), got "' + s.min_remaining_pct + '"']);
+  const paceWeight = parseNum(s.quota_pace_weight);
+  if (!Number.isFinite(paceWeight) || paceWeight < 0) errors.push(['quota_pace_weight', 'Quota pace weight must be a non-negative number, got "' + s.quota_pace_weight + '"']);
   const idle = parseNum(s.idle_minutes);
   if (!Number.isInteger(idle) || idle < 0) errors.push(['idle_minutes', 'Idle minutes must be a non-negative whole number, got "' + s.idle_minutes + '"']);
   const prefetch = parseNum(s.stream_prefetch_bytes);
@@ -1287,6 +1294,7 @@ function validateDraft() {
     errors: errors,
     cfg: {
       min_remaining: minFrac,
+      quota_pace_weight: paceWeight,
       idle_minutes: idle,
       stream_prefetch_bytes: prefetch,
       refusal_retries: refusalRetries,
@@ -1362,6 +1370,7 @@ async function saveValidated(cfg) {
 
   const merged = Object.assign({}, node);
   merged.min_remaining = cfg.min_remaining;
+  merged.quota_pace_weight = cfg.quota_pace_weight;
   merged.idle_minutes = cfg.idle_minutes;
   merged.stream_prefetch_bytes = cfg.stream_prefetch_bytes;
   merged.refusal_retries = cfg.refusal_retries;
@@ -1865,12 +1874,13 @@ function renderModelScores(e) {
       '<td class="mono">' + esc(ms.model) + '</td>' +
       '<td class="mono">' + esc(num(ms.quality, 1)) + '</td>' +
       '<td class="mono">' + (ms.speed === undefined ? '<span class="subtle">-</span>' : esc(num(ms.speed, 1))) + '</td>' +
+      '<td class="mono"' + (ms.quota_pace === undefined ? '>' : ' title="pace ' + esc(num(ms.quota_pace, 4)) + '/h">') + (ms.quota_bonus === undefined ? '<span class="subtle">-</span>' : esc((ms.quota_bonus > 0 ? '+' : '') + num(ms.quota_bonus, 1))) + '</td>' +
       '<td class="mono">' + esc(num(ms.score, 2)) + '</td>' +
       '<td class="mono">' + (ms.excluded ? '<span class="subtle">-</span>' : esc(pct(ms.probability))) + '</td>' +
       '<td>' + (ms.excluded ? '<span class="badge bad">' + esc(ms.excluded) + '</span>' : '') + '</td>' +
     '</tr>'
   ).join('');
-  return out + '<table class="rank"><thead><tr><th>Model</th><th>Quality</th><th>Speed</th><th>Score</th><th>Probability</th><th>Excluded</th></tr></thead><tbody>' + rows + '</tbody></table>';
+  return out + '<table class="rank"><thead><tr><th>Model</th><th>Quality</th><th>Speed</th><th>Quota</th><th>Score</th><th>Probability</th><th>Excluded</th></tr></thead><tbody>' + rows + '</tbody></table>';
 }
 
 function renderDecisions() {

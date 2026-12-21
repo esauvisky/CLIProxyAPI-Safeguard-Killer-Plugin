@@ -599,6 +599,32 @@ func skipReason(cfg pluginConfig, model string, now time.Time) (string, error) {
 	return "no usable credentials: " + strings.Join(excluded, ", "), nil
 }
 
+// modelQuotaPace sums the pace (remaining / hours to reset of the bottleneck window, as credential
+// balancing rates it) over the usable credentials that serve model. ok is false when no credential
+// reports an applicable window with a reset time.
+func modelQuotaPace(cfg pluginConfig, model string, now time.Time) (pace float64, ok bool, err error) {
+	snapshot, errHost := hostState(now)
+	if errHost != nil {
+		return 0, false, errHost
+	}
+	for _, auth := range snapshot.auths {
+		if auth.Disabled || !containsString(snapshot.models[auth.ID], model) {
+			continue
+		}
+		if auth.Unavailable && (auth.NextRetryAfter.IsZero() || now.Before(auth.NextRetryAfter)) {
+			continue
+		}
+		entry := rankEntry{AuthID: auth.ID}
+		rateCredential(&entry, model, cfg.MinRemaining, now)
+		if entry.Excluded != "" || entry.HoursToReset == 0 {
+			continue
+		}
+		pace += entry.Rate
+		ok = true
+	}
+	return pace, ok, nil
+}
+
 // attemptBody builds one attempt's request in a single decode/encode pass: the top-level model,
 // redacted_thinking hidden from non-Claude targets, and the model-keyed prompt adaptations.
 // attemptBody builds one attempt's request. continuation carries the salvaged partial output of a

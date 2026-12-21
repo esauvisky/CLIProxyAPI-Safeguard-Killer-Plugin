@@ -183,9 +183,13 @@ type modelScore struct {
 	Speed   float64 `json:"speed,omitempty"`
 	// LatencyPenalty is the quality-mode deduction for measured first-token latency.
 	LatencyPenalty float64 `json:"latency_penalty,omitempty"`
-	Score          float64 `json:"score"`
-	Probability    float64 `json:"probability"`
-	Excluded       string  `json:"excluded,omitempty"`
+	// QuotaPace is the model's summed credential pace (remaining fraction per hour to reset);
+	// QuotaBonus is the score shift it earned against the group (see applyQuotaPace).
+	QuotaPace   float64 `json:"quota_pace,omitempty"`
+	QuotaBonus  float64 `json:"quota_bonus,omitempty"`
+	Score       float64 `json:"score"`
+	Probability float64 `json:"probability"`
+	Excluded    string  `json:"excluded,omitempty"`
 }
 
 func scoreModels(group modelGroup, effort string) []modelScore {
@@ -266,6 +270,12 @@ func planConversation(cfg pluginConfig, session string, group modelGroup, payloa
 			}
 		}
 	}
+	if cfg.QuotaPaceWeight > 0 && cfg.ManagementKey != "" {
+		if errPace := applyQuotaPace(cfg, plan.Scores, now); errPace != nil {
+			plan.Err = errPace
+			return plan
+		}
+	}
 	setSelectionProbabilities(plan.Scores, active, plan.Sticky)
 	if session != "" {
 		stateMu.Lock()
@@ -277,6 +287,54 @@ func planConversation(cfg pluginConfig, session string, group modelGroup, payloa
 		stateMu.Unlock()
 	}
 	return plan
+}
+
+// maxQuotaPaceDoublings caps the quota term: a window resetting within minutes would otherwise
+// outweigh any quality gap.
+const maxQuotaPaceDoublings = 4
+
+// applyQuotaPace shifts each eligible model's score by quota_pace_weight points per doubling of its
+// quota pace against the geometric mean of the eligible models that report one, capped at
+// maxQuotaPaceDoublings either way. Quota that resets soon with plenty left gains, quota that just
+// reset loses: the same use-it-or-lose-it rule credential balancing applies between logins,
+// applied between models. Models without a pace (no quota source, no reset time) keep their score.
+func applyQuotaPace(cfg pluginConfig, scores []modelScore, now time.Time) error {
+	known := make([]bool, len(scores))
+	logSum, counted := 0.0, 0
+	for i := range scores {
+		if scores[i].Excluded != "" {
+			continue
+		}
+		pace, ok, errPace := modelQuotaPace(cfg, scores[i].Model, now)
+		if errPace != nil {
+			return errPace
+		}
+		if !ok {
+			continue
+		}
+		known[i] = true
+		scores[i].QuotaPace = pace
+		if pace > 0 {
+			logSum += math.Log2(pace)
+			counted++
+		}
+	}
+	if counted < 2 {
+		return nil
+	}
+	mean := logSum / float64(counted)
+	for i := range scores {
+		if !known[i] {
+			continue
+		}
+		doublings := -float64(maxQuotaPaceDoublings)
+		if scores[i].QuotaPace > 0 {
+			doublings = math.Max(-maxQuotaPaceDoublings, math.Min(maxQuotaPaceDoublings, math.Log2(scores[i].QuotaPace)-mean))
+		}
+		scores[i].QuotaBonus = cfg.QuotaPaceWeight * doublings
+		scores[i].Score += scores[i].QuotaBonus
+	}
+	return nil
 }
 
 func setSelectionProbabilities(scores []modelScore, active string, sticky bool) {

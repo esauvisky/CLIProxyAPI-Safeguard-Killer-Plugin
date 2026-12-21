@@ -2014,3 +2014,48 @@ func TestNonCodingHarnessGetsNoModelSwitchNotice(t *testing.T) {
 		t.Fatalf("Agent SDK payload got a notice: %s", got)
 	}
 }
+
+func TestQuotaPaceFavorsQuotaThatResetsSoon(t *testing.T) {
+	fakeHost(t, []string{"claude-opus-5-5", "gemini-4-neon", "kimi-k3.1-pro"}, noOther(t), "claude-a", "claude-b", "agy-g")
+	now := time.Now()
+	scoped := func(model string, remaining float64, resetIn time.Duration) quotaWindow {
+		return quotaWindow{Name: "weekly", Remaining: remaining, ResetAt: now.Add(resetIn), Period: 7 * 24 * time.Hour, Models: []string{model}}
+	}
+	// Two Claude logins about to reset vs one agy login that reset recently; kimi has no window.
+	setQuota(t, "claude-a", scoped("claude-opus-5-5", 0.58, 16*time.Hour))
+	setQuota(t, "claude-b", scoped("claude-opus-5-5", 0.57, 13*time.Hour))
+	setQuota(t, "agy-g", scoped("gemini-4-neon", 0.88, 96*time.Hour))
+	seedTestBenchmarks(t, map[string]float64{"claude-opus-5-5": 55, "gemini-4-neon": 55, "kimi-k3.1-pro": 55})
+	cfg := groupConfig()
+	group := modelGroup{ID: "groups/quality-first", Name: "Quality First", Mode: groupModeQuality, Models: ratedGroupModels("claude-opus-5-5", "gemini-4-neon", "kimi-k3.1-pro")}
+
+	plan := planConversation(cfg, "", group, []byte(`{"messages":[]}`), now)
+	if plan.Err != nil {
+		t.Fatal(plan.Err)
+	}
+	byModel := map[string]modelScore{}
+	for _, score := range plan.Scores {
+		byModel[score.Model] = score
+	}
+	claudePace := 0.58/16 + 0.57/13
+	geminiPace := 0.88 / 96
+	half := 3 * math.Log2(claudePace/geminiPace) / 2
+	claude, gemini, kimi := byModel["claude-opus-5-5"], byModel["gemini-4-neon"], byModel["kimi-k3.1-pro"]
+	if math.Abs(claude.QuotaPace-claudePace) > 1e-3 || math.Abs(claude.QuotaBonus-half) > 0.05 || math.Abs(gemini.QuotaBonus+half) > 0.05 {
+		t.Fatalf("claude = %+v gemini = %+v, want bonus ±%.2f", claude, gemini, half)
+	}
+	if kimi.QuotaBonus != 0 || kimi.Score != 55 {
+		t.Fatalf("kimi without a quota window = %+v", kimi)
+	}
+	if !(claude.Probability > kimi.Probability && kimi.Probability > gemini.Probability) {
+		t.Fatalf("probabilities claude %.3f kimi %.3f gemini %.3f", claude.Probability, kimi.Probability, gemini.Probability)
+	}
+
+	cfg.QuotaPaceWeight = 0
+	off := planConversation(cfg, "", group, []byte(`{"messages":[]}`), now)
+	for _, score := range off.Scores {
+		if score.QuotaBonus != 0 || score.Score != 55 {
+			t.Fatalf("quota_pace_weight 0 still shifted %+v", score)
+		}
+	}
+}

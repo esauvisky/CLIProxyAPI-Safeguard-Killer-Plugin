@@ -69,7 +69,10 @@ In `quality` mode, measured first-token latency (the EWMA learned from served re
 
 While a conversation's provider prefix cache is live (`cache_read_input_tokens` or `cache_creation_input_tokens` observed on the served model), the pinned model's score receives a `+2` bonus. A competitor must then beat it by more than `2` points before selection invalidates the cache. Compaction clears the bonus.
 
-Every group decision logs `mode` and `model_scores` (`model`, `quality`, `speed`, `score`, `probability`, `excluded`). The **Recent Decisions** tab, the conversation trail, and the speed cell show these for each pick.
+### Quota pace (`quota_pace_weight`)
+Credential balancing prefers the login whose quota resets soonest with the most left. Groups apply the same use-it-or-lose-it rule between models: a model's quota pace is the sum, over its usable credentials, of `remaining / hours_until_reset` of each credential's bottleneck window. Each eligible model's score then shifts by `quota_pace_weight` points (default `3`) per doubling of its pace against the geometric mean of the group's models that report one, capped at `4` doublings either way. Two Claude logins with about 58% left resetting within a day and an agy login with 88% left for four more days put Claude about `+5` and agy about `-5`. Models without a quota source or reset time keep their score; `0` disables the term. Like every score, it only matters when a model is picked: new conversations, compaction, or a pinned model becoming unusable.
+
+Every group decision logs `mode` and `model_scores` (`model`, `quality`, `speed`, `quota_pace`, `quota_bonus`, `score`, `probability`, `excluded`). The **Recent Decisions** tab, the conversation trail, and the speed cell show these for each pick.
 
 ---
 
@@ -98,7 +101,7 @@ This replaces the former strategy and cost-tier flags. Existing group configurat
 
 Open **Safeguard Killer** in the CPA Management Center sidebar. The interface is organized into five tabs:
 
-1. **General Settings:** Configure `management_key`, `min_remaining`, `idle_minutes`, `stream_prefetch_bytes`, the safeguard/adaptation toggles, and the custom client notice prefix.
+1. **General Settings:** Configure `management_key`, `min_remaining`, `quota_pace_weight`, `idle_minutes`, `stream_prefetch_bytes`, the safeguard/adaptation toggles, and the custom client notice prefix.
 2. **Smart Groups:** Add and delete Smart Groups, pick each group's mode (**Quality first** or **Speed first**), and add, remove, and rate models (quality, `0` to `100`). Each model row shows its live score for the selected mode and whether it is in the selection pool (within `3` points of the best) with its share of new conversations, or how far below the best it falls. New groups default to Quality first; new models default to quality from their Artificial Analysis score (else `50`).
 3. **Sessions:** Live view of active credential bindings and Smart Group model pins.
 4. **Recent Decisions:** Routing metrics (refusals, compaction resets), a per-conversation trail, and an audit log of every group selection (mode, model scores, probabilities, exclusions), failover chain, and credential quota ranking.
@@ -133,6 +136,7 @@ plugins:
       enabled: true
       management_key: "<management key>"
       min_remaining: 0.02
+      quota_pace_weight: 3
       idle_minutes: 5
       stream_prefetch_bytes: 128
       features:

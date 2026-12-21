@@ -71,6 +71,10 @@ type pluginConfig struct {
 	Store    map[string]any `yaml:"store"`
 	// MinRemaining is the fraction every applicable quota window must keep for a credential to be used.
 	MinRemaining float64 `yaml:"min_remaining" json:"min_remaining"`
+	// QuotaPaceWeight is the group score shift, in score points, per doubling of a model's quota
+	// pace (remaining / hours to reset, summed over its credentials) against the other eligible
+	// models of the group. 0 disables it.
+	QuotaPaceWeight float64 `yaml:"quota_pace_weight" json:"quota_pace_weight"`
 	// IdleMinutes is how long a session may go without a prompt before it can move to another credential.
 	IdleMinutes int `yaml:"idle_minutes" json:"idle_minutes"`
 	// StreamPrefetchBytes is how many bytes of visible text executeGroupStream buffers before
@@ -206,6 +210,7 @@ func init() {
 func defaultPluginConfig() pluginConfig {
 	return pluginConfig{
 		MinRemaining:        0.02,
+		QuotaPaceWeight:     3,
 		IdleMinutes:         5,
 		StreamPrefetchBytes: 128,
 		RefusalRetries:      2,
@@ -266,6 +271,9 @@ func validateConfig(cfg pluginConfig) error {
 	}
 	if cfg.StreamPrefetchBytes < 1 {
 		return fmt.Errorf("stream_prefetch_bytes must be at least 1, got %d", cfg.StreamPrefetchBytes)
+	}
+	if cfg.QuotaPaceWeight < 0 {
+		return fmt.Errorf("quota_pace_weight must be non-negative, got %v", cfg.QuotaPaceWeight)
 	}
 	if cfg.RefusalRetries < 0 {
 		return fmt.Errorf("refusal_retries must be non-negative, got %d", cfg.RefusalRetries)
@@ -336,6 +344,7 @@ func pluginRegistration() registration {
 				{Name: "min_remaining", Type: "number", Default: 0.02, Description: "Quota fraction (0-1) every window of a credential must keep for it to be used."},
 				{Name: "idle_minutes", Type: "integer", Default: 5, Description: "Minutes without a prompt after which a credential binding may re-rank (0 disables credential affinity). Group model bindings last until compaction, reset, or failure."},
 				{Name: "stream_prefetch_bytes", Type: "integer", Default: 128, Description: "Bytes of visible text a smart group stream buffers and checks for refusals before forwarding to the client."},
+				{Name: "quota_pace_weight", Type: "number", Default: 3, Description: "Group score points per doubling of a model's quota pace (remaining / hours to reset, summed over its credentials) against the other models of the group, so quota that resets soon gets used first (0 disables)."},
 				{Name: "refusal_retries", Type: "integer", Default: 2, Description: "Times to retry a direct single-model request on refusal or empty response when fallback_on_refusal is enabled (0 disables direct-model refusal retries)."},
 				{Name: "groups", Type: "array", Description: "Smart Groups ({id, name, mode: quality|speed, models: [{id, disabled?}]}). Quality comes automatically from Artificial Analysis Intelligence Index (per effort level, empirically scaled for single-row models); softmax weighted selection across all eligible models; conversations stay pinned until compaction, reset, or failure."},
 				{Name: "features", Type: "object", Description: "Safeguard and client-wire adaptation toggles and custom notice_prefix."},

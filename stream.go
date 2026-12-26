@@ -256,6 +256,12 @@ func (s *claudeStreamState) processFrame(frame []byte, out *bytes.Buffer) error 
 		if fields.Type == "content_block_stop" {
 			block.sealed = true
 			s.active = nil
+			if buffered && block.kind == "text" && len(s.segment) == 1 {
+				text := block.text.String()
+				if paragraphEnd.MatchString(text) && !strings.Contains(text, "```tool_calls") {
+					return s.flush(out)
+				}
+			}
 		}
 		return nil
 	case "message_delta", "message_stop", "error":

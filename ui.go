@@ -756,7 +756,7 @@ const uiHTML = `<!doctype html>
           <span class="hint">Credential bindings may change after this idle period (0 disables credential stickiness). Quality and speed groups pin models across idle gaps until compaction, reset, or failure.</span></label>
         <label class="field"><span class="cfg-key">Stream prefetch bytes</span>
           <input class="input" type="number" step="1" min="1" data-field="stream_prefetch_bytes" data-setting="stream_prefetch_bytes">
-          <span class="hint">Bytes of visible text a group stream holds back and checks for refusals before forwarding to the client.</span></label>
+          <span class="hint">Bytes of visible text to check for direct-model retries. Group streams do not use this limit.</span></label>
         <label class="field"><span class="cfg-key">Direct refusal retries</span>
           <input class="input" type="number" step="1" min="0" data-field="refusal_retries" data-setting="refusal_retries">
           <span class="hint">Times to retry a direct single-model request on refusal or empty response when Fallback on refusal is enabled (0 disables).</span></label>
@@ -771,7 +771,7 @@ const uiHTML = `<!doctype html>
           <input type="checkbox" data-feature="fallback_on_refusal">
           <span>
             <span class="feature-title">Fallback on refusal</span>
-            <span class="feature-desc">Detect safeguard stops, content filters, empty responses, and plain-text or scope-gate refusals during stream prefetch and automatically select another eligible model in the group.</span>
+            <span class="feature-desc">Claude and OpenAI Chat groups check each paragraph before sending it. A late refusal leaves earlier paragraphs visible. Try each member up to three times on refusals or empty replies.</span>
           </span>
         </label>
         <label class="feature-item">

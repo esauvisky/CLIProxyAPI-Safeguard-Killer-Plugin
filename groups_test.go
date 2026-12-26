@@ -276,15 +276,15 @@ func TestExecuteGroupStreamForwardsChunks(t *testing.T) {
 
 func TestAttemptBodyKeepsBodiesWithoutModelField(t *testing.T) {
 	cfg := defaultPluginConfig()
-	out, errSet := attemptBody([]byte(`{"contents":[]}`), "m", cfg, "")
+	out, errSet := attemptBody([]byte(`{"contents":[]}`), "m", cfg)
 	if errSet != nil || string(out) != `{"contents":[]}` {
 		t.Fatalf("attemptBody = %s, %v", out, errSet)
 	}
-	out, errSet = attemptBody([]byte(`{"model":"old","fallbacks":"default"}`), "new", cfg, "")
+	out, errSet = attemptBody([]byte(`{"model":"old","fallbacks":"default"}`), "new", cfg)
 	if errSet != nil || string(out) != `{"fallbacks":"default","model":"new"}` {
 		t.Fatalf("attemptBody changed fields besides model = %s, %v", out, errSet)
 	}
-	if _, errSet := attemptBody([]byte(`not json`), "m", cfg, ""); errSet == nil {
+	if _, errSet := attemptBody([]byte(`not json`), "m", cfg); errSet == nil {
 		t.Fatalf("attemptBody(non-JSON) error = nil")
 	}
 }
@@ -396,13 +396,21 @@ func TestExecuteGroupStreamFallsThroughSafeguardRefusalAndRemembersSession(t *te
 	if !strings.Contains(streamOut, "Here is the answer.") {
 		t.Fatalf("emitted stream = %q, want answer from abliterated", streamOut)
 	}
-	if !strings.Contains(streamOut, "`glm-5.3-uncensored` (0s, refusal: cyber) → `glm-5.3-uncensored` (0s, refusal: cyber) → `deepseek-v4.1-flash-uncensored` (0s, refusal: regex) → `deepseek-v4.1-flash-uncensored` (0s, refusal: regex) → using `abliterated` (AA Intel 50.0) from here onwards") {
+	wantNotice := strings.Repeat("`glm-5.3-uncensored` (0s, refusal: cyber) → ", 3) +
+		strings.Repeat("`deepseek-v4.1-flash-uncensored` (0s, refusal: regex) → ", 3) +
+		"using `abliterated` (AA Intel 50.0) from here onwards"
+	if !strings.Contains(streamOut, wantNotice) {
 		t.Fatalf("emitted stream missing fallback notice: %q", streamOut)
 	}
-	if strings.Join(openedModels, ",") != "glm-5.3-uncensored,glm-5.3-uncensored,deepseek-v4.1-flash-uncensored,deepseek-v4.1-flash-uncensored,abliterated" {
+	if strings.Contains(streamOut, "partial draft") || strings.Contains(streamOut, "hmm") || strings.Contains(streamOut, "I cannotThis") {
+		t.Fatalf("failed draft reached the client: %q", streamOut)
+	}
+	wantFailures := []string{"glm-5.3-uncensored", "glm-5.3-uncensored", "glm-5.3-uncensored",
+		"deepseek-v4.1-flash-uncensored", "deepseek-v4.1-flash-uncensored", "deepseek-v4.1-flash-uncensored"}
+	if !reflect.DeepEqual(openedModels, append(wantFailures, "abliterated")) {
 		t.Fatalf("openedModels = %v", openedModels)
 	}
-	if strings.Join(closedStreams, ",") != "src-glm-5.3-uncensored,src-glm-5.3-uncensored,src-deepseek-v4.1-flash-uncensored,src-deepseek-v4.1-flash-uncensored" {
+	if strings.Join(closedStreams, ",") != "src-"+strings.Join(wantFailures, ",src-") {
 		t.Fatalf("closedStreams = %v", closedStreams)
 	}
 	if strings.Contains(lastNudgeBody, "Do not produce that content again") || !strings.Contains(lastNudgeBody, claudeRefusalReplacement) {
@@ -481,6 +489,190 @@ func TestExecuteGroupStreamFallsThroughSafeguardRefusalAndRemembersSession(t *te
 	if strings.Contains(allEmitted.String(), defaultNoticePrefix) {
 		t.Fatalf("large turn on an unchanged model printed a notice: %q", allEmitted.String())
 	}
+}
+
+func TestGroupStreamChecksFinalTextBeforeEmitting(t *testing.T) {
+	resetHostState(t)
+	prefix := strings.Repeat("First line. ", 20) + "\n"
+	responses := [][]string{
+		{prefix, "I cannot ", "help with that."},
+		{"I cannot help with that."},
+		{"If the goal is X, I cannot help with that.", " If it's your app, use the settings page."},
+	}
+	var emitted strings.Builder
+	closed := make(chan struct{})
+	attempt, index := -1, 0
+	fakeHost(t, []string{"glm-5.3-uncensored"}, func(method string, payload any) (json.RawMessage, error) {
+		switch method {
+		case methodHostModelStream:
+			attempt++
+			index = 0
+			return json.Marshal(hostModelStreamResponse{StatusCode: 200, StreamID: "src"})
+		case methodHostModelStreamRead:
+			if index == len(responses[attempt]) {
+				return json.Marshal(hostStreamReadResponse{Done: true})
+			}
+			chunk := fmt.Sprintf(`{"type":"content_block_delta","delta":{"type":"text_delta","text":%q}}`, responses[attempt][index])
+			index++
+			return json.Marshal(hostStreamReadResponse{Payload: []byte(chunk)})
+		case methodHostModelStreamClose:
+			return json.RawMessage(`{}`), nil
+		case methodHostStreamEmit:
+			emitted.Write(payload.(hostStreamEmit).Payload)
+			return json.RawMessage(`{}`), nil
+		case methodHostStreamClose:
+			close(closed)
+			return json.RawMessage(`{}`), nil
+		}
+		return nil, fmt.Errorf("unexpected host call %s", method)
+	}, "only-cred")
+	setQuota(t, "only-cred", quotaWindow{Name: "daily", Remaining: 1, ResetAt: time.Now().Add(time.Hour)})
+	seedOrderedBenchmarks(t, "glm-5.3-uncensored")
+	cfg := groupConfig()
+	cfg.Groups[0].Models = ratedGroupModels("glm-5.3-uncensored")
+	req := `{"Model":"uncensored-models","SourceFormat":"claude","Stream":true,"Payload":"` + b64(`{"model":"uncensored-models","stream":true}`) + `","stream_id":"dst"}`
+	if _, err := executeGroupStream([]byte(req), cfg); err != nil {
+		t.Fatal(err)
+	}
+	<-closed
+	out := emitted.String()
+	if attempt != 2 || strings.Contains(out, "First line") || strings.Count(out, "I cannot") != 1 || !strings.Contains(out, "settings page") {
+		t.Fatalf("attempts = %d, emitted %q", attempt+1, out)
+	}
+}
+
+func TestGroupStreamReleasesParagraphsAndRetriesInPlace(t *testing.T) {
+	for _, format := range []string{"claude", "openai"} {
+		t.Run(format, func(t *testing.T) {
+			defer cleanupClaudeStream(t.Name())
+			var client strings.Builder
+			closed := make(chan struct{})
+			var frames [][]byte
+			attempt := 0
+			fakeHost(t, []string{"primary"}, func(method string, payload any) (json.RawMessage, error) {
+				switch method {
+				case methodHostModelStream:
+					attempt++
+					text := []string{"First.\r\n", "\r\nI cannot ", "help with that.\n\nDiscard this too."}
+					if attempt == 2 {
+						text = []string{"Second.\n\nThird.\n\nLast"}
+					}
+					if format == "claude" {
+						frames = [][]byte{streamTestFrames(t,
+							map[string]any{"type": "message_start", "message": map[string]any{"id": "m"}},
+							streamTestStart(0, map[string]any{"type": "text", "text": ""}))}
+						for _, part := range text {
+							frames = append(frames, streamTestFrame(t, streamTestDelta(0, map[string]any{"type": "text_delta", "text": part})))
+						}
+						frames = append(frames, streamTestFrames(t, streamTestStop(0), map[string]any{"type": "message_stop"}))
+					} else {
+						frames = [][]byte{fmt.Appendf(nil, `data: {"id":"m%d","choices":[{"delta":{"role":"assistant"}}]}`+"\n\n", attempt)}
+						for _, part := range text {
+							frames = append(frames, fmt.Appendf(nil, `data: {"id":"m%d","choices":[{"delta":{"content":%q}}]}`+"\n\n", attempt, part))
+						}
+						frames = append(frames, []byte("data: [DONE]\n\n"))
+					}
+					return json.Marshal(hostModelStreamResponse{StreamID: "src"})
+				case methodHostModelStreamRead:
+					if attempt == 1 && len(frames) == 2 && !strings.Contains(client.String(), "First.") {
+						t.Error("first paragraph not visible before reading the matching paragraph")
+					}
+					if attempt == 2 && len(frames) == 1 && !strings.Contains(client.String(), "Third.") {
+						t.Error("clean paragraphs not visible before completion")
+					}
+					frame := frames[0]
+					frames = frames[1:]
+					return json.Marshal(hostStreamReadResponse{Payload: frame, Done: len(frames) == 0})
+				case methodHostModelStreamClose:
+					return json.RawMessage(`{}`), nil
+				case methodHostStreamEmit:
+					data := payload.(hostStreamEmit).Payload
+					if format == "claude" {
+						var err error
+						data, err = normalizeClaudeStream(t.Name(), data)
+						if err != nil {
+							t.Error(err)
+							return nil, err
+						}
+					}
+					client.Write(data)
+					return json.RawMessage(`{}`), nil
+				case methodHostStreamClose:
+					if detail := payload.(hostStreamEmit).Error; detail != "" {
+						t.Error(detail)
+					}
+					close(closed)
+					return json.RawMessage(`{}`), nil
+				}
+				return nil, fmt.Errorf("unexpected host call %s", method)
+			}, "only-cred")
+			setQuota(t, "only-cred", quotaWindow{Name: "daily", Remaining: 1, ResetAt: time.Now().Add(time.Hour)})
+			seedOrderedBenchmarks(t, "primary")
+			cfg := groupConfig()
+			cfg.Groups[0].Models = ratedGroupModels("primary")
+			req := `{"Model":"uncensored-models","SourceFormat":"` + format + `","Stream":true,"Payload":"` + b64(`{"model":"uncensored-models","stream":true}`) + `","stream_id":"dst"}`
+			if _, err := executeGroupStream([]byte(req), cfg); err != nil {
+				t.Fatal(err)
+			}
+			<-closed
+			got := client.String()
+			if attempt != 2 || strings.Contains(got, "I cannot") || strings.Contains(got, "Discard") {
+				t.Fatalf("attempts=%d, client=%s", attempt, got)
+			}
+			want := []string{"First.", "Second.", "Third.", "Last"}
+			if format == "claude" {
+				want = append(want, "event: message_start", "event: message_stop")
+			} else {
+				want = append(want, `"role":"assistant"`, "[DONE]")
+				if strings.Contains(got, `"id":"m2"`) {
+					t.Fatalf("chat stream changed identity: %s", got)
+				}
+			}
+			for _, part := range want {
+				if strings.Count(got, part) != 1 {
+					t.Fatalf("want %q exactly once: %s", part, got)
+				}
+			}
+		})
+	}
+}
+
+func TestGroupParagraphsKeepFencedToolCallsIntact(t *testing.T) {
+	defer cleanupClaudeStream(t.Name())
+	var client bytes.Buffer
+	fakeHost(t, nil, func(method string, payload any) (json.RawMessage, error) {
+		if method != methodHostStreamEmit {
+			t.Fatalf("unexpected method %s", method)
+		}
+		client.Write(streamTestNormalize(t, t.Name(), payload.(hostStreamEmit).Payload))
+		return json.RawMessage(`{}`), nil
+	})
+	out := groupStream{format: "claude", ready: make(chan error, 1), notice: func() string { return "" }}
+	first := "Checking.\n\n```tool_calls\n[\n\n"
+	last := `{"name":"lookup","arguments":{"key":"abc"}}` + "\n]\n```\n\n"
+	start := streamTestFrames(t, map[string]any{"type": "message_start"},
+		streamTestStart(0, map[string]any{"type": "text", "text": ""}),
+		streamTestDelta(0, map[string]any{"type": "text_delta", "text": first}))
+	stop := streamTestFrames(t, streamTestDelta(0, map[string]any{"type": "text_delta", "text": last}),
+		streamTestStop(0), map[string]any{"type": "message_stop"})
+	if err := out.releaseParagraphs(first, [][]byte{start}); err != nil {
+		t.Fatal(err)
+	}
+	if err := out.releaseParagraphs(first+last, [][]byte{start, stop}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(client.String(), "Checking.") || strings.Contains(client.String(), "```") {
+		t.Fatalf("partial fence in early output: %s", client.String())
+	}
+	for _, chunk := range [][]byte{start, stop} {
+		tail, err := out.tail(chunk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.Write(streamTestNormalize(t, t.Name(), tail))
+	}
+	blocks := streamTestBlocks(t, streamTestParse(t, client.Bytes()))
+	streamTestWantBlocks(t, blocks, []string{"text", "tool_use"})
 }
 
 func TestGroupSessionKeySeparatesConversations(t *testing.T) {
@@ -1717,7 +1909,7 @@ func TestQualityModePenalizesFirstTokenLatency(t *testing.T) {
 	}
 }
 
-func TestRefusalRetryContinuesFromSalvagedDraft(t *testing.T) {
+func TestRefusalRetryKeepsDraftOutOfRequestAndReply(t *testing.T) {
 	resetHostState(t)
 	seedOrderedBenchmarks(t, "glm-5.3-uncensored", "deepseek-v4.1-flash-uncensored", "abliterated")
 	var bodies []string
@@ -1746,15 +1938,17 @@ func TestRefusalRetryContinuesFromSalvagedDraft(t *testing.T) {
 	if strings.Join(tried, ",") != "glm-5.3-uncensored,glm-5.3-uncensored" {
 		t.Fatalf("tried = %v, want one retry on the refused model", tried)
 	}
-	if len(bodies) != 2 || !strings.Contains(bodies[1], continuationInstruction) || !strings.Contains(bodies[1], "partial draft") || strings.Contains(bodies[1], `"solve"}],"model"`) {
-		t.Fatalf("retry body did not carry the visible draft: %v", bodies)
+	if len(bodies) != 2 || bodies[1] != bodies[0] {
+		t.Fatalf("retry changed the request: %v", bodies)
 	}
-	if !strings.Contains(string(resp.Payload), "`glm-5.3-uncensored` was cut off; partial draft:") {
-		t.Fatalf("served payload lost the salvaged draft: %s", resp.Payload)
+	for _, leaked := range []string{"was cut off", "partial draft", "draft reasoning"} {
+		if strings.Contains(string(resp.Payload), leaked) {
+			t.Fatalf("served payload exposed %q: %s", leaked, resp.Payload)
+		}
 	}
 }
 
-func TestRefusalRetryStopsAfterOneAttempt(t *testing.T) {
+func TestRefusalRetryStopsAfterThreeAttempts(t *testing.T) {
 	resetHostState(t)
 	var tried []string
 	fakeHost(t, []string{"glm-5.3-uncensored", "abliterated"}, func(method string, payload any) (json.RawMessage, error) {
@@ -1777,8 +1971,8 @@ func TestRefusalRetryStopsAfterOneAttempt(t *testing.T) {
 	}
 	var resp executorResponse
 	decodeOK(t, raw, &resp)
-	if strings.Join(tried, ",") != "glm-5.3-uncensored,glm-5.3-uncensored,abliterated" {
-		t.Fatalf("tried = %v, want exactly one retry then the next model", tried)
+	if strings.Join(tried, ",") != "glm-5.3-uncensored,glm-5.3-uncensored,glm-5.3-uncensored,abliterated" {
+		t.Fatalf("tried = %v, want three attempts then the next model", tried)
 	}
 }
 

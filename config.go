@@ -79,9 +79,7 @@ type pluginConfig struct {
 	QuotaPaceWeight float64 `yaml:"quota_pace_weight" json:"quota_pace_weight"`
 	// IdleMinutes is how long a session may go without a prompt before it can move to another credential.
 	IdleMinutes int `yaml:"idle_minutes" json:"idle_minutes"`
-	// StreamPrefetchBytes is how many bytes of visible text executeGroupStream buffers before
-	// committing to a candidate model, so prompt-level, thinking-phase, and streaming safeguard or
-	// text refusals can switch to the next model in the group before any chunk is sent.
+	// StreamPrefetchBytes applies only to direct-model retries.
 	StreamPrefetchBytes int `yaml:"stream_prefetch_bytes" json:"stream_prefetch_bytes"`
 	// RefusalRetries is how many times a direct single-model request is retried on refusal or empty
 	// response when fallback_on_refusal is enabled (0 disables direct-model refusal retries).
@@ -345,7 +343,7 @@ func pluginRegistration() registration {
 				{Name: "management_key", Type: "string", Description: "Required: CPA management key used to read provider quota and save settings from the UI."},
 				{Name: "min_remaining", Type: "number", Default: 0.02, Description: "Quota fraction (0-1) every window of a credential must keep for it to be used."},
 				{Name: "idle_minutes", Type: "integer", Default: 5, Description: "Minutes without a prompt after which a credential binding may re-rank (0 disables credential affinity). Quality and speed groups pin models until compaction, reset, or failure."},
-				{Name: "stream_prefetch_bytes", Type: "integer", Default: 128, Description: "Bytes of visible text a smart group stream buffers and checks for refusals before forwarding to the client."},
+				{Name: "stream_prefetch_bytes", Type: "integer", Default: 128, Description: "Bytes of visible text to check before forwarding a direct-model stream."},
 				{Name: "quota_pace_weight", Type: "number", Default: 3, Description: "Group score points per doubling of a model's quota pace (remaining / hours to reset, summed over its credentials) against the other models of the group, so quota that resets soon gets used first (0 disables)."},
 				{Name: "refusal_retries", Type: "integer", Default: 2, Description: "Times to retry a direct single-model request on refusal or empty response when fallback_on_refusal is enabled (0 disables direct-model refusal retries)."},
 				{Name: "groups", Type: "array", Description: "Smart Groups ({id, name, mode: quality|speed|ordered, models: [{id, disabled?}]}). Ordered tries eligible models in list order on every request. Quality and speed use Artificial Analysis ratings and weighted selection; conversations stay pinned until compaction, reset, or failure."},

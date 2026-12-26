@@ -88,6 +88,7 @@ const (
 	methodExecutorHTTP       = "executor.http_request"
 	methodRequestBefore      = "request.intercept_before"
 	methodRequestAfter       = "request.intercept_after"
+	methodResponseAfter      = "response.intercept_after"
 	methodStreamIntercept    = "response.intercept_stream_chunk"
 	methodRequestComplete    = "request.complete"
 	methodUsageHandle        = "usage.handle"
@@ -211,6 +212,8 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 		return handleRequestIntercept(request)
 	case methodRequestAfter:
 		return handleRequestInterceptAfter(request)
+	case methodResponseAfter:
+		return handleCatalogQuota(request, currentConfig())
 	case methodStreamIntercept:
 		return handleStreamIntercept(request)
 	case methodRequestComplete:

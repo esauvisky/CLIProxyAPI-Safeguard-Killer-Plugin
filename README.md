@@ -79,6 +79,8 @@ Every group decision logs `mode` and `model_scores` (`model`, `quality`, `speed`
 
 ## 3. Quota-Aware Credential Balancing
 
+**Model list:** If any quota window averages below 20% remaining, non-group display names include all reported windows, e.g. `Alpha 80%5h•20%w•M14%`. Each enabled account serving that model counts once per period, using its tightest applicable limit. Missing readings do not count as zero. The first list request can start a background refresh; reload the list to see fresh values. Set `model-list-tweaker` priority equal to or higher than `safeguard-killer` so renaming runs before this suffix is added.
+
 Credential balancing is separate from model selection. After a group picks a model, or when a client requests a model directly, Safeguard Killer checks eligible credentials (including a sole credential) and ranks them by:
 
 - **Account weight:** the credential's management weight multiplies its score, so preferred accounts fill first.

@@ -59,6 +59,7 @@ type registrationCapabilities struct {
 	ExecutorInputFormats  []string `json:"executor_input_formats"`
 	ExecutorOutputFormats []string `json:"executor_output_formats"`
 	RequestInterceptor    bool     `json:"request_interceptor"`
+	ResponseInterceptor   bool     `json:"response_interceptor"`
 	StreamInterceptor     bool     `json:"response_stream_interceptor"`
 	RequestLifecycle      bool     `json:"request_lifecycle_plugin"`
 	UsagePlugin           bool     `json:"usage_plugin"`
@@ -361,6 +362,7 @@ func pluginRegistration() registration {
 			ExecutorInputFormats:  executorFormats,
 			ExecutorOutputFormats: executorFormats,
 			RequestInterceptor:    true,
+			ResponseInterceptor:   true,
 			StreamInterceptor:     true,
 			RequestLifecycle:      true,
 			UsagePlugin:           true,

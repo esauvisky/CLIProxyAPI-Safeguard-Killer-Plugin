@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -156,6 +158,176 @@ func quotaFor(authID string) (credentialQuota, bool) {
 	defer quotaMu.Unlock()
 	snapshot, ok := quotaSnapshots[authID]
 	return snapshot, ok
+}
+
+type quotaTotal struct {
+	sum   float64
+	count int
+}
+
+type modelQuotaTotals map[time.Duration]quotaTotal
+
+func catalogQuotas(snapshot hostSnapshot, now time.Time) map[string]modelQuotaTotals {
+	totals := make(map[string]modelQuotaTotals)
+	for _, auth := range snapshot.auths {
+		if auth.Disabled || auth.Provider == groupProvider {
+			continue
+		}
+		// Accounts without a reading (including failed fetches) have no windows.
+		quota, _ := quotaFor(auth.ID)
+		if len(quota.Windows) == 0 {
+			continue
+		}
+		for _, model := range snapshot.models[auth.ID] {
+			// An account-wide cap and a model-specific cap can govern the same period.
+			account := make(map[time.Duration]float64)
+			for _, window := range quota.Windows {
+				if len(window.Models) > 0 && !containsString(window.Models, model) {
+					continue
+				}
+				remaining, _ := rolledWindow(window, now)
+				period := window.Period
+				// Billing windows use actual calendar spans rather than nominal durations.
+				switch {
+				case strings.HasSuffix(window.Name, "monthly"):
+					period = quotaMonth
+				case window.Name == "weekly credits":
+					period = 7 * 24 * time.Hour
+				}
+				if prev, found := account[period]; !found || remaining < prev {
+					account[period] = remaining
+				}
+			}
+			if _, found := totals[model]; !found {
+				totals[model] = make(modelQuotaTotals)
+			}
+			for period, remaining := range account {
+				total := totals[model][period]
+				total.sum += remaining
+				total.count++
+				totals[model][period] = total
+			}
+		}
+	}
+	return totals
+}
+
+func (windows modelQuotaTotals) suffix() string {
+	low := false
+	for _, total := range windows {
+		// Converting 80% used to remaining via 1 - 0.8 lands just below 0.2.
+		if total.sum/float64(total.count) < 0.2-1e-12 {
+			low = true
+			break
+		}
+	}
+	if !low {
+		return ""
+	}
+	parts := make([]string, 0, len(windows))
+	for _, period := range slices.Sorted(maps.Keys(windows)) {
+		total := windows[period]
+		pct := fmt.Sprintf("%.0f%%", 100*total.sum/float64(total.count))
+		switch period {
+		case 0:
+			parts = append(parts, "B"+pct)
+		case 7 * 24 * time.Hour:
+			parts = append(parts, pct+"w")
+		case quotaMonth:
+			parts = append(parts, "M"+pct)
+		default:
+			parts = append(parts, pct+kimiPeriodName(period))
+		}
+	}
+	return strings.Join(parts, "•")
+}
+
+func handleCatalogQuota(raw []byte, cfg pluginConfig) ([]byte, error) {
+	// The host puts Kind first so execution responses can skip decoding large bodies.
+	if cfg.ManagementKey == "" || bytes.HasPrefix(raw, []byte(`{"Kind":"execution"`)) || bytes.HasPrefix(raw, []byte(`{"Kind":"count_tokens"`)) {
+		return okEnvelope(struct{}{})
+	}
+	var req struct {
+		Kind string
+		Body []byte
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, err
+	}
+	if req.Kind != "model_list" {
+		return okEnvelope(struct{}{})
+	}
+	var root map[string]any
+	dec := json.NewDecoder(bytes.NewReader(req.Body))
+	dec.UseNumber()
+	if err := dec.Decode(&root); err != nil {
+		return nil, fmt.Errorf("decode model catalog: %w", err)
+	}
+	key := "data"
+	if _, ok := root["models"]; ok {
+		key = "models"
+	}
+	items, ok := root[key].([]any)
+	if !ok {
+		return nil, fmt.Errorf("model catalog: expected %s array", key)
+	}
+	now := time.Now()
+	snapshot, err := hostState(now)
+	if err != nil {
+		return nil, err
+	}
+	if managementStatus(cfg.ManagementKey, now) == "" {
+		ensureQuotaFresh(cfg.ManagementKey, snapshot.auths)
+	}
+	totals := catalogQuotas(snapshot, now)
+	changed := false
+	for _, entry := range items {
+		item, ok := entry.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("model catalog: expected model object")
+		}
+		field := "display_name"
+		model, hasID := item["id"].(string)
+		slug, hasSlug := item["slug"].(string)
+		resource, hasName := item["name"].(string)
+		switch {
+		case hasID:
+			if encoded, aliased := strings.CutPrefix(model, "claude-fable-5-dd-"); aliased {
+				runes := []rune(encoded)
+				slices.Reverse(runes)
+				model = string(runes)
+			}
+		case hasSlug:
+			model = slug
+		case hasName:
+			model = strings.TrimPrefix(resource, "models/")
+			field = "displayName"
+		default:
+			return nil, fmt.Errorf("model catalog: missing model identifier")
+		}
+		if _, group := cfg.group(model); group || item["owned_by"] == groupProvider {
+			continue
+		}
+		suffix := totals[model].suffix()
+		if suffix == "" {
+			continue
+		}
+		// OpenAI lists carry only the ID unless a rename rule supplies a display name.
+		name, _ := item[field].(string)
+		if name == "" {
+			name = model
+		}
+		item[field] = name + " " + suffix
+		changed = true
+	}
+	if !changed {
+		return okEnvelope(struct{}{})
+	}
+	body, err := marshalNoEscape(root)
+	if err != nil {
+		return nil, err
+	}
+	return okEnvelope(struct{ Body []byte }{body})
 }
 
 // fetchCredentialQuota collects one credential's windows; a failure is returned as a snapshot

@@ -54,6 +54,97 @@ func assertErrorContains(t *testing.T, errGot error, want string) {
 
 var claudeModels = []string{"claude-opus-4-1-20250805", "claude-sonnet-4-5-20250929", "claude-fable-5", "claude-haiku-4-5"}
 
+func TestCatalogRemainingQuota(t *testing.T) {
+	fakeHost(t, []string{"alpha", "beta", "group"}, noOther(t), "a", "b")
+	cfg := defaultPluginConfig()
+	cfg.ManagementKey = "test"
+	cfg.Groups = []modelGroup{{ID: "group"}}
+	defer activeConfig.Store(currentConfig())
+	activeConfig.Store(cfg)
+	setQuota(t, "a",
+		quotaWindow{Period: 5 * time.Hour, Remaining: .7},
+		quotaWindow{Period: quotaTestWeek, Remaining: .7},
+		quotaWindow{Period: quotaTestWeek, Remaining: .1, Models: []string{"alpha", "group"}},
+		quotaWindow{Name: "monthly", Period: 31 * 24 * time.Hour, Remaining: .14, Models: []string{"alpha", "group"}},
+	)
+	setQuota(t, "b",
+		quotaWindow{Period: 5 * time.Hour, Remaining: .9},
+		quotaWindow{Period: quotaTestWeek, Remaining: .3},
+		quotaWindow{Period: quotaMonth, Remaining: .01, ResetAt: time.Now().Add(-time.Hour), Models: []string{"beta"}},
+	)
+	for _, tc := range []struct{ body, want string }{
+		{`{"data":[{"id":"claude-fable-5-dd-ahpla","display_name":"Renamed"},{"id":"beta"},{"id":"group"}],"has_more":false}`,
+			`{"data":[{"id":"claude-fable-5-dd-ahpla","display_name":"Renamed 80%5h•20%w•M14%"},{"id":"beta"},{"id":"group"}],"has_more":false}`},
+		{`{"models":[{"slug":"alpha","display_name":"Alpha","priority":0}]}`,
+			`{"models":[{"slug":"alpha","display_name":"Alpha 80%5h•20%w•M14%","priority":0}]}`},
+		{`{"models":[{"name":"models/alpha","displayName":"Alpha"}]}`,
+			`{"models":[{"name":"models/alpha","displayName":"Alpha 80%5h•20%w•M14%"}]}`},
+		{`{"data":[{"id":"alpha"}]}`, `{"data":[{"id":"alpha","display_name":"alpha 80%5h•20%w•M14%"}]}`},
+	} {
+		raw, err := handleMethod("response.intercept_after", mustMarshal(t, struct {
+			Kind string
+			Body []byte
+		}{"model_list", []byte(tc.body)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var resp struct{ Body []byte }
+		decodeOK(t, raw, &resp)
+		var got, want any
+		if err := json.Unmarshal(resp.Body, &got); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(tc.want), &want); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("catalog = %s, want %s", resp.Body, tc.want)
+		}
+	}
+}
+
+func TestCatalogQuotaOnlyCountsServingAccounts(t *testing.T) {
+	snapshot := hostSnapshot{
+		auths: []hostAuth{
+			{ID: "a", Provider: "codex"}, {ID: "b", Provider: "other"},
+			{ID: "c", Provider: "other", Disabled: true}, {ID: "d", Provider: "other"},
+			{ID: "e", Provider: "other"},
+		},
+		models: map[string][]string{"a": {"alpha"}, "b": {"alpha"}, "c": {"alpha"}, "d": {"beta"}, "e": {"alpha"}},
+	}
+	setQuota(t, "a", quotaWindow{Name: "family: monthly", Period: 28 * 24 * time.Hour, Remaining: .25})
+	setQuota(t, "b", quotaWindow{Period: quotaMonth, Remaining: .05}, quotaWindow{Period: 24 * time.Hour, Remaining: .6})
+	setQuota(t, "c", quotaWindow{Period: quotaMonth, Remaining: 1})
+	setQuota(t, "d", quotaWindow{Period: quotaMonth, Remaining: 1})
+	if got := catalogQuotas(snapshot, quotaTestNow)["alpha"].suffix(); got != "60%1d•M15%" {
+		t.Errorf("alpha quota = %q, want 60%%1d•M15%%", got)
+	}
+}
+
+func TestCatalogQuotaThreshold(t *testing.T) {
+	fakeHost(t, []string{"alpha"}, noOther(t), "a", "b")
+	cfg := defaultPluginConfig()
+	cfg.ManagementKey = "test"
+	defer activeConfig.Store(currentConfig())
+	activeConfig.Store(cfg)
+	setQuota(t, "a", quotaWindow{Period: quotaTestWeek, Remaining: remainingFromUsedPercent(80)}, quotaWindow{Period: 5 * time.Hour, Remaining: .1})
+	setQuota(t, "b", quotaWindow{Period: 5 * time.Hour, Remaining: .8})
+	for _, kind := range []string{"model_list", "execution", "count_tokens"} {
+		raw, err := handleMethod("response.intercept_after", mustMarshal(t, struct {
+			Kind string
+			Body []byte
+		}{kind, []byte(`{"data":[{"id":"alpha"}]}`)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var resp struct{ Body []byte }
+		decodeOK(t, raw, &resp)
+		if len(resp.Body) != 0 {
+			t.Errorf("%s unexpectedly changed: %s", kind, resp.Body)
+		}
+	}
+}
+
 func TestQuotaParseClaudeUsage(t *testing.T) {
 	tests := []struct {
 		name    string

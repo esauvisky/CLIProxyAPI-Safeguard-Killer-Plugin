@@ -205,11 +205,23 @@ func formatAttemptSecs(d time.Duration) string {
 	return fmt.Sprintf("%ds", int(math.Round(d.Seconds())))
 }
 
-func summarizeAttemptReason(detail string) string {
+func stripHostCallbackPrefix(detail string) string {
 	detail = strings.TrimSpace(detail)
 	for _, prefix := range []string{"host callback host.model.execute_stream: ", "host callback host.model.execute: "} {
 		detail = strings.TrimSpace(strings.TrimPrefix(detail, prefix))
 	}
+	return detail
+}
+
+func formatAttemptReason(rawDetail string, verbose bool) string {
+	if verbose {
+		return strings.Join(strings.Fields(stripHostCallbackPrefix(rawDetail)), " ")
+	}
+	return summarizeAttemptReason(rawDetail)
+}
+
+func summarizeAttemptReason(detail string) string {
+	detail = stripHostCallbackPrefix(detail)
 	if detail == "refusal (text)" {
 		return "refusal: regex"
 	}
@@ -323,10 +335,7 @@ func buildGroupNotice(cfg pluginConfig, group modelGroup, attempts []groupAttemp
 			if classifyAttemptFailure(summarizeAttemptReason(rawDetail)) != "transient" {
 				onlyCooldown = false
 			}
-			reason := summarizeAttemptReason(rawDetail)
-			if cfg.Features.VerboseNotices {
-				reason = strings.Join(strings.Fields(rawDetail), " ")
-			}
+			reason := formatAttemptReason(rawDetail, cfg.Features.VerboseNotices)
 			failedChain = append(failedChain, fmt.Sprintf("`%s` (%s, %s)", attempt.Model, secs, reason))
 		} else if !strings.Contains(attempt.Result, "(cache warm)") {
 			if best-scoreOf[attempt.Model] > 3.0 {
@@ -336,10 +345,7 @@ func buildGroupNotice(cfg pluginConfig, group modelGroup, attempts []groupAttemp
 			if classifyAttemptFailure(summarizeAttemptReason(rawDetail)) != "transient" {
 				onlyCooldown = false
 			}
-			reason := summarizeAttemptReason(rawDetail)
-			if cfg.Features.VerboseNotices {
-				reason = strings.Join(strings.Fields(rawDetail), " ")
-			}
+			reason := formatAttemptReason(rawDetail, cfg.Features.VerboseNotices)
 			failedChain = append(failedChain, fmt.Sprintf("`%s` (%s)", attempt.Model, reason))
 		}
 	}
@@ -384,10 +390,7 @@ func buildDirectRetryNotice(cfg pluginConfig, model string, attempts []groupAtte
 		}
 		secs := formatAttemptSecs(attempt.Duration)
 		rawDetail := strings.TrimPrefix(attempt.Result, "failed: ")
-		reason := summarizeAttemptReason(rawDetail)
-		if cfg.Features.VerboseNotices {
-			reason = strings.Join(strings.Fields(rawDetail), " ")
-		}
+		reason := formatAttemptReason(rawDetail, cfg.Features.VerboseNotices)
 		failedChain = append(failedChain, fmt.Sprintf("`%s` (%s, %s)", attempt.Model, secs, reason))
 	}
 	if len(failedChain) == 0 {
@@ -419,10 +422,7 @@ func buildGroupExhaustedNotice(cfg pluginConfig, group modelGroup, attempts []gr
 		secs := formatAttemptSecs(attempt.Duration)
 		rawDetail := strings.TrimPrefix(attempt.Result, "failed: ")
 		rawDetail = strings.TrimPrefix(rawDetail, "skipped: ")
-		reason := summarizeAttemptReason(rawDetail)
-		if cfg.Features.VerboseNotices {
-			reason = strings.Join(strings.Fields(rawDetail), " ")
-		}
+		reason := formatAttemptReason(rawDetail, cfg.Features.VerboseNotices)
 		if isFailed {
 			chain = append(chain, fmt.Sprintf("`%s` (%s, %s)", attempt.Model, secs, reason))
 		} else {

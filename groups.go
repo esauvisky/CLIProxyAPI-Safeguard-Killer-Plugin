@@ -753,11 +753,7 @@ func unwrapHostCallbackError(err error) error {
 	if !errors.As(err, &errStatus) {
 		return err
 	}
-	msg := strings.TrimSpace(errStatus.Message)
-	for _, prefix := range []string{"host callback host.model.execute_stream: ", "host callback host.model.execute: "} {
-		msg = strings.TrimSpace(strings.TrimPrefix(msg, prefix))
-	}
-	return &statusError{Code: errStatus.Code, Message: msg, HTTPStatus: errStatus.HTTPStatus}
+	return &statusError{Code: errStatus.Code, Message: stripHostCallbackPrefix(errStatus.Message), HTTPStatus: errStatus.HTTPStatus}
 }
 
 func directRefusalFailure(model string, attempts []groupAttempt, lastErr error) error {

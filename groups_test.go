@@ -2082,6 +2082,22 @@ func TestExecuteDirectModelStreamStopsRetryingAfterBudget(t *testing.T) {
 	}
 }
 
+func TestVerboseNoticeStripsHostCallbackPrefix(t *testing.T) {
+	cfg := defaultPluginConfig()
+	cfg.Features.VerboseNotices = true
+	attempts := []groupAttempt{
+		{Model: "gemini-4-neon", Result: "failed: host callback host.model.execute_stream: agy: blocked by content safety filters", Duration: 5 * time.Second},
+		{Model: "gemini-4-neon", Result: "served"},
+	}
+	got := buildDirectRetryNotice(cfg, "gemini-4-neon", attempts)
+	if strings.Contains(got, "host callback host.model.execute_stream:") {
+		t.Fatalf("verbose notice leaked host callback prefix: %q", got)
+	}
+	if !strings.Contains(got, "agy: blocked by content safety filters") {
+		t.Fatalf("verbose notice missing upstream error: %q", got)
+	}
+}
+
 func TestNonCodingHarnessGetsNoModelSwitchNotice(t *testing.T) {
 	fakeHost(t, []string{"glm-5.3-uncensored", "abliterated"}, func(method string, payload any) (json.RawMessage, error) {
 		if method != methodHostModelExecute {

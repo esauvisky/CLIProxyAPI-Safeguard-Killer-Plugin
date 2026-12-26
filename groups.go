@@ -743,6 +743,11 @@ func isRetryableRefusalError(err error) bool {
 	return summarizeAttemptReason(raw) == "empty response" || classifyAttemptFailure(raw) == "refusal"
 }
 
+const directRefusalRetryBudget = 30 * time.Second
+
+// directRefusalRetryNow is the clock source for direct refusal retry budgets; unit tests override it.
+var directRefusalRetryNow = time.Now
+
 func unwrapHostCallbackError(err error) error {
 	var errStatus *statusError
 	if !errors.As(err, &errStatus) {
@@ -794,7 +799,11 @@ func executeDirectModel(req executorRequest, session string, cfg pluginConfig) (
 	salvaged := ""
 	var lastErr error
 
+	retryStart := directRefusalRetryNow()
 	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 && directRefusalRetryNow().Sub(retryStart) >= directRefusalRetryBudget {
+			break
+		}
 		body, errBody := attemptBody(sanitizedPayload, model, cfg, salvaged)
 		if errBody != nil {
 			return nil, errBody
@@ -857,7 +866,11 @@ func executeDirectModelStream(req executorRequest, session string, cfg pluginCon
 	salvaged := ""
 	var lastErr error
 
+	retryStart := directRefusalRetryNow()
 	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 && directRefusalRetryNow().Sub(retryStart) >= directRefusalRetryBudget {
+			break
+		}
 		body, errBody := attemptBody(sanitizedPayload, model, cfg, salvaged)
 		if errBody != nil {
 			return nil, errBody

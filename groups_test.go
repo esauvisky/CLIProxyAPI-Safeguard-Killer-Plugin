@@ -2050,6 +2050,38 @@ func TestCodingHarnessUserAgents(t *testing.T) {
 	}
 }
 
+func TestExecuteDirectModelStreamStopsRetryingAfterBudget(t *testing.T) {
+	origNow := directRefusalRetryNow
+	t.Cleanup(func() { directRefusalRetryNow = origNow })
+	now := time.Unix(1_700_000_000, 0)
+	directRefusalRetryNow = func() time.Time { return now }
+
+	var calls int
+	fakeHost(t, []string{"gemini-4-neon"}, func(method string, _ any) (json.RawMessage, error) {
+		if method != methodHostModelStream {
+			t.Fatalf("unexpected host call %s", method)
+		}
+		calls++
+		now = now.Add(35 * time.Second)
+		return nil, &statusError{
+			Code:       "upstream_error",
+			Message:    "host callback host.model.execute_stream: agy: blocked by content safety filters",
+			HTTPStatus: 500,
+		}
+	}, "only-cred")
+
+	reqJSON := `{"Headers":{"User-Agent":["claude-cli/2.1.331 (external, claudio, agent-sdk/0.3.352)"]},"Model":"gemini-4-neon","SourceFormat":"claude","Format":"claude","Stream":true,"Payload":"` +
+		b64(`{"model":"gemini-4-neon","messages":[{"role":"user","content":"hi"}]}`) + `","stream_id":"dst"}`
+	_, errExec := executeGroupStream([]byte(reqJSON), groupConfig())
+	var errStatus *statusError
+	if !errors.As(errExec, &errStatus) {
+		t.Fatalf("error = %T (%v), want *statusError", errExec, errExec)
+	}
+	if calls != 1 || errStatus.Code != "refusal" {
+		t.Fatalf("calls=%d statusError=%+v, want 1 attempt stopped by 30s budget", calls, errStatus)
+	}
+}
+
 func TestNonCodingHarnessGetsNoModelSwitchNotice(t *testing.T) {
 	fakeHost(t, []string{"glm-5.3-uncensored", "abliterated"}, func(method string, payload any) (json.RawMessage, error) {
 		if method != methodHostModelExecute {

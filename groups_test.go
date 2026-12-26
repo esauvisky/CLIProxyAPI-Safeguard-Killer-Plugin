@@ -2033,15 +2033,16 @@ func TestExhaustedGroupNoticeOnlyForCodingHarnesses(t *testing.T) {
 
 func TestCodingHarnessUserAgents(t *testing.T) {
 	for ua, want := range map[string]bool{
-		"claude-cli/2.1.331 (external, cli)":                          true,
-		"claude-cli/2.1.331 (external, claude-vscode, agent-sdk/1.0)": true,
-		"opencode/1.2.0": true,
-		"codex_cli_rs/0.149.1 (Mac OS 26.5.2; arm64)":              true,
-		"codex-tui/0.149.1":                                        true,
-		"claude-cli/2.1.332 (external, sdk-py, agent-sdk/0.2.189)": false,
-		"claude-cli/2.1.332 (external, sdk-ts, agent-sdk/0.2.189)": false,
-		"Python-urllib/3.14":                                       false,
-		"":                                                         false,
+		"claude-cli/2.1.331 (external, cli)":                           true,
+		"claude-cli/2.1.331 (external, claude-vscode, agent-sdk/1.0)":  true,
+		"claude-cli/2.1.331 (external, claudio, agent-sdk/0.3.352)":    true,
+		"opencode/1.2.0":                                               true,
+		"codex_cli_rs/0.149.1 (Mac OS 26.5.2; arm64)":                  true,
+		"codex-tui/0.149.1":                                            true,
+		"claude-cli/2.1.332 (external, sdk-py, agent-sdk/0.2.189)":     false,
+		"claude-cli/2.1.332 (external, sdk-ts, agent-sdk/0.2.189)":     false,
+		"Python-urllib/3.14":                                           false,
+		"":                                                             false,
 	} {
 		if got := isCodingHarness(http.Header{"User-Agent": []string{ua}}); got != want {
 			t.Errorf("isCodingHarness(%q) = %v, want %v", ua, got, want)

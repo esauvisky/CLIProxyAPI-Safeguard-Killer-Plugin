@@ -219,7 +219,7 @@ func resolveTargetGroup(cfg pluginConfig, requestedModel, session string) (model
 	return picked, true
 }
 
-// executeGroup selects by score and retries remaining candidates only after an unsuccessful attempt.
+// executeGroup tries the next eligible model only after an unsuccessful attempt.
 func executeGroup(raw []byte, cfg pluginConfig) ([]byte, error) {
 	var req executorRequest
 	if errUnmarshal := json.Unmarshal(raw, &req); errUnmarshal != nil {
@@ -234,7 +234,6 @@ func executeGroup(raw []byte, cfg pluginConfig) ([]byte, error) {
 		return nil, fmt.Errorf("model group %s is not configured", req.Model)
 	}
 	now := time.Now()
-	ensureBenchmarksFresh()
 	aux := isAuxiliaryRequest(req.Payload)
 	sanitizedPayload, sanitizedHeaders, _, _, errSanitize := sanitizeRequest(req.Payload, req.Headers, cfg)
 	if errSanitize != nil {
@@ -346,7 +345,6 @@ func executeGroupStream(raw []byte, cfg pluginConfig) ([]byte, error) {
 		return nil, fmt.Errorf("model group %s is not configured", req.Model)
 	}
 	now := time.Now()
-	ensureBenchmarksFresh()
 	aux := isAuxiliaryRequest(req.Payload)
 	sanitizedPayload, sanitizedHeaders, _, hadSafeguards, errSanitize := sanitizeRequest(req.Payload, req.Headers, cfg)
 	if errSanitize != nil {

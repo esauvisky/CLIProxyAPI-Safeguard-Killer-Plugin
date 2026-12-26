@@ -48,21 +48,22 @@ A **Smart Group** exposes a virtual model ID (e.g. `best`, `heavy`, `fast`, `unc
 
 ### Conversation Stickiness & Compaction Reset
 Once a model answers, the conversation stays on it:
-- **Sticky across idle gaps:** Sessions stay pinned to the current model across idle pauses until compaction, reset, or the model becomes unusable (preserving long-lived provider prefix caches on Kimi, DeepSeek, GLM, and OpenAI without wasting uncached tokens re-sending unchanged history).
+- **Sticky across idle gaps:** In `quality` and `speed` modes, sessions stay pinned to the current model across idle pauses until compaction, reset, or the model becomes unusable (preserving long-lived provider prefix caches on Kimi, DeepSeek, GLM, and OpenAI without wasting uncached tokens re-sending unchanged history).
 - **Refusal stickiness:** After a safeguard refusal, the model is skipped only while the payload is byte-identical to the one it refused. A new turn changes the payload, so the model becomes eligible again instead of staying banned until compaction. Exhausting the remaining models reports failure instead of retrying models already marked as refused within the same turn.
 - **Per-conversation isolation:** Claude's own session ID and agent/subagent ID identify each transcript. Parent IDs do not merge child state into the parent, and background summary/helper requests have separate state. Child requests cannot reset the parent's refusal records, or history measurements.
 - **Compaction Reset:** Refusal records and the current model reset, and the next turn selects again, only when the payload shrinks below 70% **and** the message list collapses to at most half (a real `/compact`, auto-compaction, or `/clear`). Claude Code clearing old tool results shrinks bytes without collapsing messages, and does not reset.
 - **Session-Scoped Capability Memory:** Models that fail with `no tools`, `not found`, `no vision` (while images are in payload), or `context too long` (until compaction shrinks the payload) are skipped automatically without re-trying.
 
 ### Model Selection (`mode`, `quality`, measured speed)
-Each Smart Group needs an explicit `mode`, and each model in it needs a `quality` rating from `0` to `100`. Higher `quality` is better. Only `speed` mode scores the measured speed rating; `quality` mode uses only measured first-token latency, as a penalty. The order of `models` has no effect on selection.
+Each Smart Group needs an explicit `mode`. Only `ordered` uses the order of `models`: every request starts at the top, skips disabled and unavailable models, and continues down the list on failure. Scores, quota pace and the previous pick do not affect that order.
 
 | `mode` | UI label | Score |
 | --- | --- | --- |
 | `quality` | Quality first | `quality − latency penalty` |
 | `speed` | Speed first | `(2 × speed + quality) ÷ 3` |
+| `ordered` | Ordered | None. First eligible model in list order. |
 
-A new conversation, or one reset by compaction, scores every eligible model (excluding refused, capability-incompatible, and unavailable models). Only models within `3` points of the best score stay in the pool, and one is picked by softmax over their scores with temperature `1`. Models farther from the best get no traffic. The pick then stays sticky as described above. When it refuses or becomes unusable, the remaining eligible models are scored the same way.
+In `quality` and `speed` modes, a new conversation or one reset by compaction picks among eligible models by softmax over their scores. The pick stays sticky as described above. If it becomes unusable, the remaining eligible models are scored the same way.
 
 ### Latency penalty & cache-warmth bonus
 In `quality` mode, measured first-token latency (the EWMA learned from served responses) subtracts up to `10` points: none at `10s` or less, rising linearly to the full `10` at `70s` or more. A model that makes every turn wait a minute before any output no longer ties a model that answers in seconds; models without samples are not penalized.
@@ -102,7 +103,7 @@ This replaces the former strategy and cost-tier flags. Existing group configurat
 Open **Safeguard Killer** in the CPA Management Center sidebar. The interface is organized into five tabs:
 
 1. **General Settings:** Configure `management_key`, `min_remaining`, `quota_pace_weight`, `idle_minutes`, `stream_prefetch_bytes`, the safeguard/adaptation toggles, and the custom client notice prefix.
-2. **Smart Groups:** Add and delete Smart Groups, pick each group's mode (**Quality first** or **Speed first**), and add, remove, and rate models (quality, `0` to `100`). Each model row shows its live score for the selected mode and whether it is in the selection pool (within `3` points of the best) with its share of new conversations, or how far below the best it falls. New groups default to Quality first; new models default to quality from their Artificial Analysis score (else `50`).
+2. **Smart Groups:** Add, remove or disable models. **Quality first** (default) and **Speed first** show scores and selection shares. In **Ordered**, use the up and down arrows to set failover order.
 3. **Sessions:** Live view of active credential bindings and Smart Group model pins.
 4. **Recent Decisions:** Routing metrics (refusals, compaction resets), a per-conversation trail, and an audit log of every group selection (mode, model scores, probabilities, exclusions), failover chain, and credential quota ranking.
 5. **Credentials:** Live status and quota windows for every host credential.

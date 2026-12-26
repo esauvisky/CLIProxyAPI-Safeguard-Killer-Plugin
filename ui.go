@@ -732,7 +732,7 @@ const uiHTML = `<!doctype html>
           <button class="btn sm" data-action="add-group" id="addGroupBtn">Add group</button>
         </div>
       </div>
-      <p class="card-desc">A Smart Group exposes a single virtual model ID that automatically routes around safeguard refusals, content filters, scope-gate lectures, capability mismatches, and quota exhaustion across multiple models. Quality comes automatically from the Artificial Analysis Intelligence Index per effort level (models without per-effort rows on AA are scaled using the leaderboard's median effort curve, marked with ~; unscored models start at neutral 50). Speed uses measured response throughput (EWMA; neutral 50 before samples). Rows are ranked by effective score; list order does not affect selection.</p>
+      <p class="card-desc">A Smart Group exposes a single virtual model ID that automatically routes around safeguard refusals, content filters, scope-gate lectures, capability mismatches, and quota exhaustion across multiple models. Quality comes automatically from the Artificial Analysis Intelligence Index per effort level (models without per-effort rows on AA are scaled using the leaderboard's median effort curve, marked with ~; unscored models start at neutral 50). Speed uses measured response throughput (EWMA; neutral 50 before samples). Quality first and Speed first rank rows by score. Ordered uses the list from top to bottom on every request.</p>
       <div class="groups" id="groupsEditor"></div>
       <datalist id="modelList"></datalist>
     </section>
@@ -753,7 +753,7 @@ const uiHTML = `<!doctype html>
           <span class="hint">Group score points per doubling of a model's quota pace (remaining ÷ hours to reset, summed over its credentials) against the group's other models, so quota that resets soon gets used first. Capped at 4 doublings either way; 0 disables.</span></label>
         <label class="field"><span class="cfg-key">Idle minutes</span>
           <input class="input" type="number" step="1" min="0" data-field="idle_minutes" data-setting="idle_minutes">
-          <span class="hint">Credential bindings may change after this idle period (0 disables credential stickiness). Group models stay pinned across idle gaps until compaction, reset, or becoming unusable.</span></label>
+          <span class="hint">Credential bindings may change after this idle period (0 disables credential stickiness). Quality and speed groups pin models across idle gaps until compaction, reset, or failure.</span></label>
         <label class="field"><span class="cfg-key">Stream prefetch bytes</span>
           <input class="input" type="number" step="1" min="1" data-field="stream_prefetch_bytes" data-setting="stream_prefetch_bytes">
           <span class="hint">Bytes of visible text a group stream holds back and checks for refusals before forwarding to the client.</span></label>
@@ -1272,7 +1272,7 @@ function validateDraft() {
     if (g.name === '') errors.push(['groups.' + i + '.name', label + ' needs a name']);
     if (g.models.length === 0) errors.push(['groups.' + i + '.add', label + ' needs at least one model']);
     else if (g.models.every(m => m.disabled)) errors.push(['groups.' + i + '.add', label + ' needs at least one enabled model']);
-    if (!GROUP_MODES.includes(g.mode)) errors.push(['groups.' + i + '.mode', label + ': select Quality first or Speed first']);
+    if (!GROUP_MODES.includes(g.mode)) errors.push(['groups.' + i + '.mode', label + ': select Quality first, Speed first or Ordered']);
     const modelIDs = new Set();
     g.models.forEach((m, j) => {
       if (m.id === '') errors.push(['groups.' + i + '.models.' + j + '.id', label + ': model #' + (j + 1) + ' is empty']);
@@ -1429,7 +1429,8 @@ const MODE_HINTS = {
   quality: 'Quality first: score = quality − first-token latency penalty (0 at 10s or less, up to 10 at 70s+).',
   speed: 'Speed first: score = (2 × speed + quality) ÷ 3.',
 };
-const GROUP_MODES = ['quality', 'speed'];
+const MODE_LABELS = { quality: 'Quality first', speed: 'Speed first', ordered: 'Ordered' };
+const GROUP_MODES = Object.keys(MODE_LABELS);
 
 // Mirrors scoreModels and setSelectionProbabilities in routing.go for a new conversation in which
 // every enabled model is eligible.
@@ -1598,6 +1599,7 @@ function groupSummary(scores, effort) {
 
 function refreshGroupScores(gi) {
   const g = draft.groups[gi];
+  if (g.mode === 'ordered') return;
   const effort = previewEffort();
   const scores = draftModelScores(g);
   const summary = document.querySelector('[data-group-summary="' + gi + '"]');
@@ -1627,24 +1629,33 @@ function renderGroups() {
   }
   const effort = previewEffort();
   root.innerHTML = draft.groups.map((g, i) => {
-    const scores = draftModelScores(g);
-    const order = g.models.map((_, j) => j).sort((a, b) => {
+    const ordered = g.mode === 'ordered';
+    const scores = ordered ? [] : draftModelScores(g);
+    const order = g.models.map((_, j) => j);
+    if (!ordered) order.sort((a, b) => {
       const ma = g.models[a], mb = g.models[b];
       if (ma.disabled !== mb.disabled) return ma.disabled ? 1 : -1;
       return (scores[b].score || 0) - (scores[a].score || 0);
     });
+    const summary = ordered ? 'Each request starts at the top. Disabled and unavailable models are skipped. Scores and previous picks are ignored.' : groupSummary(scores, effort);
+    const columns = ordered ? '<th class="col-share num">Order</th>' :
+      '<th class="col-intel">AA Intel</th><th class="col-speed num">Speed</th><th class="col-score num">Score</th><th class="col-share num">Share</th>';
     const rows = order.map(j => {
       const m = g.models[j];
-      const sc = scores[j];
-      const rowCls = m.disabled ? 'disabled' : (sc.isTop ? 'in-pool' : '');
+      const rowCls = m.disabled ? 'disabled' : (!ordered && scores[j].isTop ? 'in-pool' : '');
       return '<tr class="' + rowCls + '" data-model-row="' + i + '.' + j + '">' +
         '<td class="col-model">' +
           '<input class="input mono model-id-input" list="modelList" aria-label="Model ID" value="' + esc(m.id) + '" data-group="' + i + '" data-model="' + j + '" data-mfield="id"' + groupFieldAttr(i, 'models.' + j + '.id') + '>' +
         '</td>' +
-        '<td class="col-intel" data-quality-cell="' + i + '.' + j + '">' + renderIntelCell(m, effort) + '</td>' +
-        '<td class="col-speed num" data-speed-cell="' + i + '.' + j + '">' + renderSpeedCell(m) + '</td>' +
-        '<td class="col-score num" data-score-cell="' + i + '.' + j + '">' + renderScoreCell(sc) + '</td>' +
-        '<td class="col-share num" data-share-cell="' + i + '.' + j + '">' + renderShareCell(sc) + '</td>' +
+        (ordered ?
+          '<td class="col-share num">' + (j + 1) + ' ' +
+            '<button class="btn sm" data-action="model-up" data-group="' + i + '" data-model="' + j + '" aria-label="Move model up"' + (j === 0 ? ' disabled' : '') + '>&uarr;</button> ' +
+            '<button class="btn sm" data-action="model-down" data-group="' + i + '" data-model="' + j + '" aria-label="Move model down"' + (j === order.length - 1 ? ' disabled' : '') + '>&darr;</button>' +
+          '</td>' :
+          '<td class="col-intel" data-quality-cell="' + i + '.' + j + '">' + renderIntelCell(m, effort) + '</td>' +
+          '<td class="col-speed num" data-speed-cell="' + i + '.' + j + '">' + renderSpeedCell(m) + '</td>' +
+          '<td class="col-score num" data-score-cell="' + i + '.' + j + '">' + renderScoreCell(scores[j]) + '</td>' +
+          '<td class="col-share num" data-share-cell="' + i + '.' + j + '">' + renderShareCell(scores[j]) + '</td>') +
         '<td class="col-actions"><div class="actions-cell">' +
           '<button class="btn sm" data-action="model-toggle" data-group="' + i + '" data-model="' + j + '">' + (m.disabled ? 'Enable' : 'Disable') + '</button>' +
           '<button class="btn sm danger" data-action="model-remove" data-group="' + i + '" data-model="' + j + '" title="Remove model">&times;</button>' +
@@ -1659,13 +1670,12 @@ function renderGroups() {
           '<input class="input" value="' + esc(g.name) + '" data-group="' + i + '" data-gfield="name"' + groupFieldAttr(i, 'name') + '></label>' +
         '<label class="field"><span class="cfg-key">Mode</span>' +
           '<select class="input" data-group="' + i + '" data-gfield="mode"' + groupFieldAttr(i, 'mode') + '>' +
-            '<option value="quality"' + (g.mode === 'quality' ? ' selected' : '') + '>Quality first</option>' +
-            '<option value="speed"' + (g.mode === 'speed' ? ' selected' : '') + '>Speed first</option>' +
+            GROUP_MODES.map(mode => '<option value="' + mode + '"' + (g.mode === mode ? ' selected' : '') + '>' + MODE_LABELS[mode] + '</option>').join('') +
           '</select></label>' +
         '<button class="btn sm danger" data-action="group-remove" data-group="' + i + '">Delete</button>' +
       '</div>' +
-      '<div class="group-summary" data-group-summary="' + i + '">' + groupSummary(scores, effort) + '</div>' +
-      '<div class="table-wrap group-models"><table><thead><tr><th class="col-model">Model</th><th class="col-intel">AA Intel</th><th class="col-speed num">Speed</th><th class="col-score num">Score</th><th class="col-share num">Share</th><th class="col-actions"></th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '<div class="group-summary" data-group-summary="' + i + '">' + summary + '</div>' +
+      '<div class="table-wrap group-models"><table><thead><tr><th class="col-model">Model</th>' + columns + '<th class="col-actions"></th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
       '<div class="add-row">' +
         '<input class="input grow mono" list="modelList" placeholder="Add model (pick or type)" value="' + esc(g.pending) + '" data-group="' + i + '" data-gfield="pending"' + groupFieldAttr(i, 'add') + '>' +
         '<button class="btn sm" data-action="model-add" data-group="' + i + '">Add model</button>' +
@@ -1699,7 +1709,10 @@ function onEditorClick(ev) {
     else if (action === 'model-add') { addPendingModel(gi); return; }
     else if (action === 'model-remove') g.models.splice(mi, 1);
     else if (action === 'model-toggle') g.models[mi].disabled = !g.models[mi].disabled;
-    else throw new Error('unknown editor action ' + action);
+    else if (action === 'model-up' || action === 'model-down') {
+      const target = mi + (action === 'model-up' ? -1 : 1);
+      [g.models[mi], g.models[target]] = [g.models[target], g.models[mi]];
+    } else throw new Error('unknown editor action ' + action);
   }
   setDirty(true);
   renderGroups();
@@ -1862,25 +1875,25 @@ function renderAttempts(d) {
   ).join('') + '</ol>';
 }
 
-const MODE_LABELS = { quality: 'Quality first', speed: 'Speed first' };
-
 // mode and model_scores are omitempty on decisions and trail entries.
 function renderModelScores(e) {
   let out = '';
   if (e.mode) out += '<div class="win-meta">mode: ' + esc(MODE_LABELS[e.mode]) + '</div>';
   if (!e.model_scores || e.model_scores.length === 0) return out;
+  const metrics = e.mode === 'ordered' ? '' : '<th>Quality</th><th>Speed</th><th>Quota</th><th>Score</th>';
   const rows = e.model_scores.map(ms =>
     '<tr class="' + (ms.model === e.auth_id ? 'winner' : '') + '">' +
       '<td class="mono">' + esc(ms.model) + '</td>' +
-      '<td class="mono">' + esc(num(ms.quality, 1)) + '</td>' +
-      '<td class="mono">' + (ms.speed === undefined ? '<span class="subtle">-</span>' : esc(num(ms.speed, 1))) + '</td>' +
-      '<td class="mono"' + (ms.quota_pace === undefined ? '>' : ' title="pace ' + esc(num(ms.quota_pace, 4)) + '/h">') + (ms.quota_bonus === undefined ? '<span class="subtle">-</span>' : esc((ms.quota_bonus > 0 ? '+' : '') + num(ms.quota_bonus, 1))) + '</td>' +
-      '<td class="mono">' + esc(num(ms.score, 2)) + '</td>' +
+      (e.mode === 'ordered' ? '' :
+        '<td class="mono">' + esc(num(ms.quality, 1)) + '</td>' +
+        '<td class="mono">' + (ms.speed === undefined ? '<span class="subtle">-</span>' : esc(num(ms.speed, 1))) + '</td>' +
+        '<td class="mono"' + (ms.quota_pace === undefined ? '>' : ' title="pace ' + esc(num(ms.quota_pace, 4)) + '/h">') + (ms.quota_bonus === undefined ? '<span class="subtle">-</span>' : esc((ms.quota_bonus > 0 ? '+' : '') + num(ms.quota_bonus, 1))) + '</td>' +
+        '<td class="mono">' + esc(num(ms.score, 2)) + '</td>') +
       '<td class="mono">' + (ms.excluded ? '<span class="subtle">-</span>' : esc(pct(ms.probability))) + '</td>' +
       '<td>' + (ms.excluded ? '<span class="badge bad">' + esc(ms.excluded) + '</span>' : '') + '</td>' +
     '</tr>'
   ).join('');
-  return out + '<table class="rank"><thead><tr><th>Model</th><th>Quality</th><th>Speed</th><th>Quota</th><th>Score</th><th>Probability</th><th>Excluded</th></tr></thead><tbody>' + rows + '</tbody></table>';
+  return out + '<table class="rank"><thead><tr><th>Model</th>' + metrics + '<th>Probability</th><th>Excluded</th></tr></thead><tbody>' + rows + '</tbody></table>';
 }
 
 function renderDecisions() {

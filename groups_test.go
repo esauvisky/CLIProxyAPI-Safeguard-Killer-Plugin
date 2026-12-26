@@ -1051,6 +1051,68 @@ func TestGroupFallbackRecalculatesShortlist(t *testing.T) {
 	}
 }
 
+func TestOrderedGroupRestartsAfterFailover(t *testing.T) {
+	cfg := balanceConfig()
+	if err := yaml.Unmarshal([]byte(`groups:
+  - id: g
+    name: Primary and backups
+    mode: ordered
+    models: [{id: paused, disabled: true}, {id: primary}, {id: missing}, {id: backup}]
+`), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	var tried []string
+	fakeHost(t, []string{"paused", "primary", "backup"}, func(method string, payload any) (json.RawMessage, error) {
+		if method != methodHostModelExecute {
+			t.Fatalf("unexpected host call %s", method)
+		}
+		tried = append(tried, payload.(hostModelRequest).Model)
+		if len(tried) == 1 {
+			return nil, errors.New("upstream 503")
+		}
+		return json.Marshal(hostModelResponse{StatusCode: 200, Body: []byte(`{"text":"ok","usage":{"cache_read_input_tokens":100}}`)})
+	}, "ordered-cred")
+	setQuota(t, "ordered-cred", quotaWindow{Name: "daily", Remaining: 1, ResetAt: time.Now().Add(time.Hour)})
+	raw := []byte(`{"Model":"g","SourceFormat":"openai","Format":"openai","Payload":"` + b64(`{"model":"g","session_id":"same","messages":[]}`) + `"}`)
+	for range 2 {
+		if _, err := executeGroup(raw, cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !reflect.DeepEqual(tried, []string{"primary", "backup", "primary"}) {
+		t.Fatalf("attempts = %v", tried)
+	}
+}
+
+func TestOrderedGroupIgnoresScoresAndDraws(t *testing.T) {
+	fakeHost(t, []string{"z", "b", "a"}, noOther(t), "ordered-cred")
+	now := time.Now()
+	setQuota(t, "ordered-cred", quotaWindow{Name: "daily", Remaining: 1, ResetAt: now.Add(time.Hour)})
+	seedTestBenchmarks(t, map[string]float64{"z": 10, "b": 50, "a": 99})
+	group := modelGroup{ID: "g", Mode: "ordered", Models: ratedGroupModels("z", "b", "a")}
+	plan := planConversation(balanceConfig(), "", group, nil, now)
+	if plan.Err != nil {
+		t.Fatal(plan.Err)
+	}
+	for _, want := range []string{"z", "b", "a"} {
+		model, ok := plan.nextModel(0.999)
+		if !ok || model != want {
+			t.Fatalf("next = %q, %v, want %q", model, ok, want)
+		}
+		for _, s := range plan.SelectedScores {
+			if s.Score != 0 || s.QuotaPace != 0 || (s.Probability == 1) != (s.Model == want) {
+				t.Fatalf("ordered selection for %s = %+v", want, plan.SelectedScores)
+			}
+		}
+	}
+	if model, ok := plan.nextModel(0); ok {
+		t.Fatalf("exhausted plan selected %q", model)
+	}
+}
+
 func TestGroupIdleStickinessAndReselection(t *testing.T) {
 	seedTestBenchmarks(t, map[string]float64{"best": 90, "middle": 70, "pinned": 50})
 	for _, mode := range []string{groupModeQuality, groupModeSpeed} {

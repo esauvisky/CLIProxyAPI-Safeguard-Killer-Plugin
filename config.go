@@ -16,6 +16,7 @@ const (
 
 	groupModeQuality = "quality"
 	groupModeSpeed   = "speed"
+	groupModeOrdered = "ordered"
 )
 
 // executorFormats lists every client protocol; group requests pass through in the client's own format.
@@ -152,7 +153,7 @@ func (g *modelGroup) UnmarshalYAML(node *yaml.Node) error {
 		switch node.Content[i].Value {
 		case "id", "name", "mode", "models":
 		default:
-			return fmt.Errorf("unknown group field %q; use mode: quality or speed", node.Content[i].Value)
+			return fmt.Errorf("unknown group field %q; use mode: quality, speed or ordered", node.Content[i].Value)
 		}
 	}
 	type plain modelGroup
@@ -293,8 +294,8 @@ func validateConfig(cfg pluginConfig) error {
 		if len(group.Models) == 0 {
 			return fmt.Errorf("group %s needs at least one model", group.ID)
 		}
-		if group.Mode != groupModeQuality && group.Mode != groupModeSpeed {
-			return fmt.Errorf("group %s needs mode quality or speed, got %q", group.ID, group.Mode)
+		if group.Mode != groupModeQuality && group.Mode != groupModeSpeed && group.Mode != groupModeOrdered {
+			return fmt.Errorf("group %s needs mode quality, speed or ordered, got %q", group.ID, group.Mode)
 		}
 		models := make(map[string]bool, len(group.Models))
 		enabled := 0
@@ -342,11 +343,11 @@ func pluginRegistration() registration {
 			ConfigFields: []configField{
 				{Name: "management_key", Type: "string", Description: "Required: CPA management key used to read provider quota and save settings from the UI."},
 				{Name: "min_remaining", Type: "number", Default: 0.02, Description: "Quota fraction (0-1) every window of a credential must keep for it to be used."},
-				{Name: "idle_minutes", Type: "integer", Default: 5, Description: "Minutes without a prompt after which a credential binding may re-rank (0 disables credential affinity). Group model bindings last until compaction, reset, or failure."},
+				{Name: "idle_minutes", Type: "integer", Default: 5, Description: "Minutes without a prompt after which a credential binding may re-rank (0 disables credential affinity). Quality and speed groups pin models until compaction, reset, or failure."},
 				{Name: "stream_prefetch_bytes", Type: "integer", Default: 128, Description: "Bytes of visible text a smart group stream buffers and checks for refusals before forwarding to the client."},
 				{Name: "quota_pace_weight", Type: "number", Default: 3, Description: "Group score points per doubling of a model's quota pace (remaining / hours to reset, summed over its credentials) against the other models of the group, so quota that resets soon gets used first (0 disables)."},
 				{Name: "refusal_retries", Type: "integer", Default: 2, Description: "Times to retry a direct single-model request on refusal or empty response when fallback_on_refusal is enabled (0 disables direct-model refusal retries)."},
-				{Name: "groups", Type: "array", Description: "Smart Groups ({id, name, mode: quality|speed, models: [{id, disabled?}]}). Quality comes automatically from Artificial Analysis Intelligence Index (per effort level, empirically scaled for single-row models); softmax weighted selection across all eligible models; conversations stay pinned until compaction, reset, or failure."},
+				{Name: "groups", Type: "array", Description: "Smart Groups ({id, name, mode: quality|speed|ordered, models: [{id, disabled?}]}). Ordered tries eligible models in list order on every request. Quality and speed use Artificial Analysis ratings and weighted selection; conversations stay pinned until compaction, reset, or failure."},
 				{Name: "features", Type: "object", Description: "Safeguard and client-wire adaptation toggles and custom notice_prefix."},
 			},
 		},

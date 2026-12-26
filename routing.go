@@ -198,6 +198,10 @@ func scoreModels(group modelGroup, effort string) []modelScore {
 		if model.Disabled {
 			continue
 		}
+		if group.Mode == groupModeOrdered {
+			scores = append(scores, modelScore{Model: model.ID})
+			continue
+		}
 		quality := benchmarkQualityForModel(model.ID, effort)
 		speed := 0.0
 		latencyPenalty := 0.0
@@ -217,9 +221,15 @@ func scoreModels(group modelGroup, effort string) []modelScore {
 	return scores
 }
 
-// Selection only happens at conversation boundaries or when the pinned model is unusable.
+// Ordered groups keep conversation history for exclusions and notices, not model selection.
 func planConversation(cfg pluginConfig, session string, group modelGroup, payload []byte, now time.Time) groupRoutingPlan {
-	plan := groupRoutingPlan{Scores: scoreModels(group, requestEffort(payload))}
+	plan := groupRoutingPlan{Ordered: group.Mode == groupModeOrdered}
+	var effort string
+	if !plan.Ordered {
+		ensureBenchmarksFresh()
+		effort = requestEffort(payload)
+	}
+	plan.Scores = scoreModels(group, effort)
 	stateMu.Lock()
 	var state *conversationState
 	if session != "" {
@@ -239,10 +249,7 @@ func planConversation(cfg pluginConfig, session string, group modelGroup, payloa
 		}
 		plan.PrevModel = state.Current
 	}
-	active := ""
-	if state != nil {
-		active = state.Current
-	}
+	cacheWarm := state != nil && state.CacheWarm
 	for i := range plan.Scores {
 		plan.Scores[i].Excluded = state.skipReasonLocked(plan.Scores[i].Model, payload)
 	}
@@ -263,25 +270,27 @@ func planConversation(cfg pluginConfig, session string, group modelGroup, payloa
 		}
 		if candidate.Excluded != "" {
 			plan.Skipped = append(plan.Skipped, groupAttempt{Model: candidate.Model, Result: "skipped: " + candidate.Excluded})
-		} else if candidate.Model == active {
+		} else if !plan.Ordered && candidate.Model == plan.PrevModel {
 			plan.Sticky = true
-			if state != nil && state.CacheWarm {
+			if cacheWarm {
 				candidate.Score += cacheWarmBonus
 			}
 		}
 	}
-	if cfg.QuotaPaceWeight > 0 && cfg.ManagementKey != "" {
+	if !plan.Ordered && cfg.QuotaPaceWeight > 0 && cfg.ManagementKey != "" {
 		if errPace := applyQuotaPace(cfg, plan.Scores, now); errPace != nil {
 			plan.Err = errPace
 			return plan
 		}
 	}
-	setSelectionProbabilities(plan.Scores, active, plan.Sticky)
+	plan.updateProbabilities()
 	if session != "" {
 		stateMu.Lock()
 		reason := "weighted selection across eligible models"
-		if plan.Sticky {
-			reason = "conversation pinned to " + active
+		if plan.Ordered {
+			reason = "first eligible model in configured order"
+		} else if plan.Sticky {
+			reason = "conversation pinned to " + plan.PrevModel
 		}
 		recordDecision(decision{Time: now, Kind: "route", Model: group.ID, Session: session, AuthID: "selection", Reason: reason, Version: pluginVersion, Mode: group.Mode, ModelScores: append([]modelScore(nil), plan.Scores...)})
 		stateMu.Unlock()
@@ -335,6 +344,20 @@ func applyQuotaPace(cfg pluginConfig, scores []modelScore, now time.Time) error 
 		scores[i].Score += scores[i].QuotaBonus
 	}
 	return nil
+}
+
+func (p *groupRoutingPlan) updateProbabilities() {
+	if !p.Ordered {
+		setSelectionProbabilities(p.Scores, p.PrevModel, p.Sticky)
+		return
+	}
+	for i := range p.Scores {
+		if p.Scores[i].Excluded == "" {
+			p.Scores[i].Probability = 1
+			return
+		}
+		p.Scores[i].Probability = 0
+	}
 }
 
 func setSelectionProbabilities(scores []modelScore, active string, sticky bool) {
@@ -391,7 +414,7 @@ func (p *groupRoutingPlan) nextModel(draw float64) (string, bool) {
 	model := p.Scores[last].Model
 	p.Scores[last].Excluded = "attempted"
 	p.Sticky = false
-	setSelectionProbabilities(p.Scores, "", false)
+	p.updateProbabilities()
 	return model, true
 }
 
@@ -647,6 +670,7 @@ type groupRoutingPlan struct {
 	Skipped        []groupAttempt
 	PrevModel      string
 	Compacted      bool
+	Ordered        bool
 	Sticky         bool
 	Err            error
 }
